@@ -526,7 +526,7 @@ Do **not** put this token in any `VITE_*` variable.
 | `LOG_LEVEL` | Pino level | No | `info` |
 | `NVIDIA_API_KEY` | Preferred AI key | No* | *(secret)* |
 | `NVIDIA_BASE_URL` | AI base URL | No | `https://integrate.api.nvidia.com/v1` |
-| `NVIDIA_MODEL` | Model id | No | `qwen/qwen2.5-coder-32b-instruct` |
+| `NVIDIA_MODEL` | Model id | No | `nvidia/nemotron-3.5-super-vl-120b-a12b` |
 | `NVIDIA_MAX_TOKENS` | Max tokens | No | `2048` |
 | `NVIDIA_TEMPERATURE` | Temperature | No | `0.3` |
 | `AI_API_KEY` | Fallback key if NVIDIA unset | No* | *(secret)* |
