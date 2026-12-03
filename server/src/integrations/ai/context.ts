@@ -168,9 +168,9 @@ function puppetSection(): Section {
   return section('Puppet manifests', body || 'No Puppet manifests found');
 }
 
-function nagiosSection(): Section {
+async function nagiosSection(): Promise<Section> {
   try {
-    const s = readNagiosStatus();
+    const s = await readNagiosStatus();
     const f = (o: object, k: string) => String((o as Record<string, unknown>)[k] ?? '');
     const problems = [
       ...s.hosts
@@ -237,7 +237,7 @@ export async function buildContext(req: ContextRequest | undefined): Promise<Bui
     labels.push('puppet');
   }
   if (req.nagios) {
-    sections.push(nagiosSection());
+    sections.push(await nagiosSection());
     labels.push('nagios');
   }
   if (req.workflowId) {

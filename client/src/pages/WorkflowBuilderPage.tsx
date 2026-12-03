@@ -17,6 +17,7 @@ import '@xyflow/react/dist/style.css';
 import { Plus, Save, Trash2, Play, FolderOpen } from 'lucide-react';
 import { toast } from 'sonner';
 import { WorkflowNode } from '../features/workflows/WorkflowNode';
+import { normalizeWorkflowGraph, type GraphIssue } from '../features/workflows/normalizeGraph';
 import { useWorkflowStore, type WorkflowNodeData } from '../stores/workflowStore';
 import { workflowApi } from '../services/devopsApi';
 import { PageHeader, Button, Input, Alert, Badge, Select } from '../components/ui';
@@ -48,6 +49,13 @@ const LIBRARY: { kind: string; label: string; planned?: boolean }[] = [
 ];
 
 const nodeTypes = { cfNode: WorkflowNode };
+const KNOWN_KINDS: ReadonlySet<string> = new Set(LIBRARY.map((l) => l.kind));
+
+/** Every graph that reaches React Flow goes through here (saved rows, proposals, local draft). */
+function toRenderable(rawNodes: unknown, rawEdges: unknown) {
+  const g = normalizeWorkflowGraph(rawNodes, rawEdges, KNOWN_KINDS);
+  return { nodes: g.nodes as unknown as Node<WorkflowNodeData>[], edges: g.edges as Edge[], issues: g.issues };
+}
 
 type NodeRunSummary = {
   id: string;
@@ -101,8 +109,12 @@ export function WorkflowBuilderPage() {
     reset,
   } = useWorkflowStore();
 
-  const [nodes, setNodes, onNodesChange] = useNodesState(storedNodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(storedEdges);
+  // The persisted draft may hold a graph saved before validation existed (e.g. nodes without
+  // position); normalize it once before React Flow sees it, otherwise the page crashes on load.
+  const [initial] = useState(() => toRenderable(storedNodes, storedEdges));
+  const [graphIssues, setGraphIssues] = useState<GraphIssue[]>(initial.issues);
+  const [nodes, setNodes, onNodesChange] = useNodesState(initial.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initial.edges);
 
   const selected = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) as Node<WorkflowNodeData> | undefined,
@@ -185,11 +197,14 @@ export function WorkflowBuilderPage() {
 
   function applyGraph(
     nextName: string,
-    rawNodes: Node<WorkflowNodeData>[],
-    nextEdges: Edge[],
+    rawNodes: unknown,
+    rawEdges: unknown,
     id?: string | null,
   ) {
-    const nextNodes = wrapLinearLayout(rawNodes);
+    const g = toRenderable(rawNodes, rawEdges);
+    const nextNodes = wrapLinearLayout(g.nodes);
+    const nextEdges = g.edges;
+    setGraphIssues(g.issues);
     setGraphKey((k) => k + 1); // remount the canvas so fitView frames the new graph
     setName(nextName);
     setNodes(nextNodes);
@@ -248,23 +263,27 @@ export function WorkflowBuilderPage() {
       return;
     }
     const row = res.data as { id: string; name: string; workflow_json: string };
+    let parsed: { name?: string; nodes?: unknown; edges?: unknown };
     try {
-      const parsed = JSON.parse(row.workflow_json) as {
-        name?: string;
-        nodes?: Node<WorkflowNodeData>[];
-        edges?: Edge[];
-      };
-      applyGraph(parsed.name || row.name, parsed.nodes ?? [], parsed.edges ?? [], row.id);
-      toast.success('Workflow loaded');
-    } catch {
-      toast.error('Saved workflow JSON is invalid');
+      parsed = JSON.parse(row.workflow_json) as typeof parsed;
+    } catch (e) {
+      toast.error(`Saved workflow "${row.name}" has invalid JSON and cannot be opened`, {
+        description: e instanceof Error ? e.message : undefined,
+      });
+      return;
     }
+    applyGraph(parsed.name || row.name, parsed.nodes ?? [], parsed.edges ?? [], row.id);
+    toast.success('Workflow loaded');
   }
 
   async function handleSave() {
     persistNodes(nodes);
     persistEdges(edges);
-    const res = await workflowApi.save({ name, nodes, edges });
+    // Update the workflow that is open; only a new (unsaved) graph creates a record. Saving
+    // used to always create a new row, which is why duplicate workflows piled up.
+    const res = workflowId
+      ? await workflowApi.update(workflowId, { name, nodes, edges })
+      : await workflowApi.save({ name, nodes, edges });
     if (!res.success) {
       toast.message('Saved locally', {
         description: res.error?.message ?? 'Workflow backend is not available.',
@@ -273,7 +292,8 @@ export function WorkflowBuilderPage() {
     }
     const id = (res.data as { id?: string } | undefined)?.id;
     if (id) setWorkflowId(id);
-    toast.success('Workflow saved');
+    toast.success(workflowId ? 'Workflow updated' : 'Workflow saved');
+    void refreshSaved();
   }
 
   async function validateGraph() {
@@ -344,8 +364,18 @@ export function WorkflowBuilderPage() {
             <Button variant="cyan" onClick={() => void handleRun()} loading={running}>
               {!running && <Play className="w-4 h-4" />} Run
             </Button>
-            <Button variant="secondary" onClick={() => { reset(); setNodes(useWorkflowStore.getState().nodes); setEdges([]); }}>
-              Reset
+            <Button
+              variant="secondary"
+              onClick={() => {
+                reset();
+                setNodes(useWorkflowStore.getState().nodes);
+                setEdges([]);
+                setGraphIssues([]);
+                setWorkflowId(null); // the next Save creates a new workflow
+                setGraphKey((k) => k + 1);
+              }}
+            >
+              New
             </Button>
             <Button onClick={() => void handleSave()}>
               <Save className="w-4 h-4" /> Save
@@ -356,8 +386,22 @@ export function WorkflowBuilderPage() {
 
       <Alert variant="info" className="relative z-10">
         DevOps nodes execute through the backend job engine. Destructive steps require approve: true in node config.
-        {workflowId ? ` Saved id: ${workflowId}` : ' Save before validate/run.'}
+        {workflowId ? ` Saved id: ${workflowId} (Save updates it; New starts a fresh workflow).` : ' Save before validate/run.'}
       </Alert>
+
+      {graphIssues.length > 0 && (
+        <Alert variant={graphIssues.some((i) => i.level === 'invalid') ? 'warning' : 'info'} className="relative z-10">
+          <div className="font-medium mb-1">This workflow needed repairs to display:</div>
+          <ul className="list-disc pl-5 text-xs space-y-0.5">
+            {graphIssues.slice(0, 8).map((i) => (
+              <li key={i.message}>{i.message}</li>
+            ))}
+          </ul>
+          {graphIssues.some((i) => i.level === 'invalid') && (
+            <div className="text-xs mt-1">Nodes marked “not executable” must be replaced before this workflow can run.</div>
+          )}
+        </Alert>
+      )}
 
       <div className="relative z-10 flex flex-wrap gap-2 items-end">
         <div className="min-w-[16rem] flex-1">

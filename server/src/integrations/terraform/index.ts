@@ -80,19 +80,90 @@ export async function getTerraformStatus() {
   };
 }
 
+export type WorkspaceMeta = {
+  kind: 'local' | 'aws-read' | 'aws-proposed' | 'reference';
+  title?: string;
+  description?: string;
+  cost?: string;
+  /** 'never' = plan/validate only (read-only or reference configs); 'approval-required' = saved plan + approval */
+  apply: 'never' | 'approval-required';
+  requires?: string;
+};
+
+const KIND_ORDER: Record<string, number> = { local: 0, 'aws-read': 1, 'aws-proposed': 2, reference: 3 };
+
+/** Workspace metadata from codigoflow.workspace.json; unknown folders are treated as reference-only. */
+export function readWorkspaceMeta(dir: string): WorkspaceMeta {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(dir, 'codigoflow.workspace.json'), 'utf8')) as Partial<WorkspaceMeta>;
+    const kind = raw.kind && raw.kind in KIND_ORDER ? raw.kind : 'reference';
+    return { ...raw, kind, apply: raw.apply === 'approval-required' ? 'approval-required' : 'never' } as WorkspaceMeta;
+  } catch {
+    return { kind: 'reference', apply: 'never', description: 'No codigoflow.workspace.json - treated as plan-only.' };
+  }
+}
+
 export function listTerraformProjects() {
   const root = terraformRoot();
   if (!fs.existsSync(root)) return [];
   return fs
     .readdirSync(root, { withFileTypes: true })
     .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
-    .map((d) => ({
-      id: d.name,
-      name: d.name,
-      path: path.join(root, d.name),
-      relativePath: d.name,
-    }));
+    .map((d) => {
+      const dir = path.join(root, d.name);
+      return { id: d.name, name: d.name, path: dir, relativePath: d.name, ...readWorkspaceMeta(dir) };
+    })
+    .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.name.localeCompare(b.name));
 }
+
+/** "Plan: 1 to add, 0 to change, 0 to destroy." / "No changes." plus per-resource actions. */
+export function summarizePlanOutput(stdout: string) {
+  const m = stdout.match(/Plan:\s+(\d+) to add,\s+(\d+) to change,\s+(\d+) to destroy/);
+  const noChanges = /No changes\./.test(stdout);
+  const resources = [...stdout.matchAll(/^\s*# (\S+) (will be created|will be destroyed|will be updated in-place|must be replaced|will be read during apply)/gm)].map(
+    (r) => ({ address: r[1], action: r[2].replace(/^will be |^must be /, '') }),
+  );
+  const dataSources = [...stdout.matchAll(/^data\.(\S+): Read complete/gm)].map((r) => `data.${r[1]}`);
+  return {
+    add: m ? Number(m[1]) : 0,
+    change: m ? Number(m[2]) : 0,
+    destroy: m ? Number(m[3]) : 0,
+    noChanges: noChanges && !m,
+    resources,
+    dataSources,
+  };
+}
+
+/** Turns raw Terraform stderr into an actionable error code and message. */
+export function classifyTerraformError(stderr: string, stage: string): { code: string; message: string; status: number } {
+  const s = stderr.replace(new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g'), '');
+  const first = (s.match(/Error: ([^\n]+)/) ?? [])[1]?.trim() ?? s.trim().split('\n').slice(-1)[0] ?? `${stage} failed`;
+  if (/No valid credential sources found|failed to refresh cached credentials|NoCredentialProviders|no EC2 IMDS role found/i.test(s)) {
+    return { code: 'TF_AWS_CREDENTIALS_MISSING', status: 400, message: `${stage}: no AWS credentials on the control node (attach an instance role or configure a profile there). ${first}` };
+  }
+  if (/UnauthorizedOperation|AccessDenied|not authorized to perform/i.test(s)) {
+    const action = (s.match(/perform: ([a-z0-9-]+:[A-Za-z0-9]+)/) ?? [])[1];
+    return { code: 'TF_AWS_ACCESS_DENIED', status: 403, message: `${stage}: AWS denied ${action ?? 'the request'} for the control node's role. ${first}` };
+  }
+  if (/Failed to query available provider packages|could not connect to registry|Failed to install provider|registry\.terraform\.io/i.test(s)) {
+    return { code: 'TF_PROVIDER_UNAVAILABLE', status: 502, message: `${stage}: provider download failed (registry unreachable?). ${first}` };
+  }
+  if (/terraform init|Required plugins are not installed|Inconsistent dependency lock file|Backend initialization required|Module not installed/i.test(s)) {
+    return { code: 'TF_NOT_INITIALIZED', status: 409, message: `${stage}: run Init for this workspace first. ${first}` };
+  }
+  if (/No value for required variable|Invalid value for variable|Missing required argument/i.test(s)) {
+    return { code: 'TF_CONFIG_INCOMPLETE', status: 400, message: `${stage}: configuration is incomplete. ${first}` };
+  }
+  return { code: `TF_${stage.toUpperCase()}_FAILED`, status: stage === 'validate' ? 400 : 500, message: `${stage} failed: ${first}` };
+}
+
+function tfError(stderr: string, stage: string) {
+  const c = classifyTerraformError(stderr, stage);
+  return createError(c.message, c.status, c.code);
+}
+
+/** Saved plans older than this are refused at apply time (state may have moved on). */
+const PLAN_MAX_AGE_SEC = Number(process.env.TERRAFORM_PLAN_MAX_AGE_MIN || 60) * 60;
 
 async function tf(cwd: string, args: string[], timeoutMs = 180_000) {
   return runDevOps({ executable: 'terraform', args, cwd, timeoutMs });
@@ -107,23 +178,29 @@ export async function terraformFmt(projectPath: string) {
 export async function terraformInit(projectPath: string) {
   const cwd = resolveTerraformProject(projectPath);
   const result = await tf(cwd, ['init', '-input=false', '-no-color'], 300_000);
-  if (result.exitCode !== 0) {
-    throw createError(result.stderr || 'terraform init failed', 500, 'TF_INIT_FAILED');
-  }
-  return { ...result, projectPath: cwd };
+  if (result.exitCode !== 0) throw tfError(result.stderr || result.stdout, 'init');
+  return { ...result, projectPath: cwd, meta: readWorkspaceMeta(cwd) };
 }
 
 export async function terraformValidate(projectPath: string) {
   const cwd = resolveTerraformProject(projectPath);
   const result = await tf(cwd, ['validate', '-no-color']);
-  if (result.exitCode !== 0) {
-    throw createError(result.stderr || 'terraform validate failed', 400, 'TF_VALIDATE_FAILED');
-  }
-  return { ...result, projectPath: cwd };
+  if (result.exitCode !== 0) throw tfError(result.stderr || result.stdout, 'validate');
+  return { ...result, projectPath: cwd, meta: readWorkspaceMeta(cwd) };
 }
 
 export async function terraformPlan(projectPath: string, workspace = 'default') {
   const cwd = resolveTerraformProject(projectPath);
+  if (!/^[A-Za-z0-9._-]+$/.test(workspace)) {
+    throw createError('Invalid workspace name', 400, 'INVALID_WORKSPACE');
+  }
+  // Plan against the workspace that was asked for, not whatever was selected last.
+  const sel = await tf(cwd, ['workspace', 'select', workspace, '-no-color'], 60_000);
+  if (sel.exitCode !== 0) {
+    const c = classifyTerraformError(sel.stderr || sel.stdout, 'plan');
+    if (c.code === 'TF_NOT_INITIALIZED') throw createError(c.message, c.status, c.code);
+    throw createError(`Terraform workspace "${workspace}" does not exist in ${path.basename(cwd)}`, 404, 'TF_WORKSPACE_NOT_FOUND');
+  }
   const planId = uuidv4();
   const planFile = await preparePlanFile(planId);
   const result = await tf(
@@ -131,10 +208,8 @@ export async function terraformPlan(projectPath: string, workspace = 'default') 
     ['plan', '-input=false', '-no-color', `-out=${planFile}`],
     300_000,
   );
-  if (result.exitCode !== 0 && result.exitCode !== 2) {
-    // exit 2 can mean changes present depending on -detailed-exitcode; we didn't set that
-    throw createError(result.stderr || 'terraform plan failed', 500, 'TF_PLAN_FAILED');
-  }
+  if (result.exitCode !== 0) throw tfError(result.stderr || result.stdout, 'plan');
+  const summary = summarizePlanOutput(result.stdout);
   const hash = await hashPlanFile(planFile);
   if (!hash) {
     throw createError('Plan file was not created', 500, 'TF_PLAN_MISSING');
@@ -155,18 +230,25 @@ export async function terraformPlan(projectPath: string, workspace = 'default') 
       JSON.stringify({
         stdoutExcerpt: result.stdout.slice(0, 4000),
         durationMs: result.durationMs,
+        summary,
       }),
       now,
     );
 
+  const meta = readWorkspaceMeta(cwd);
   return {
     planId,
     projectPath: cwd,
     workspace,
     planHash: hash,
     status: 'created',
+    summary,
+    meta,
     output: result.stdout,
-    warning: 'Review this plan carefully. Apply requires explicit approval of this saved plan.',
+    warning:
+      meta.apply === 'never'
+        ? 'Plan only: this workspace can never be applied from CódigoFlow.'
+        : 'Review this plan carefully. Apply requires explicit approval of this saved plan.',
   };
 }
 
@@ -221,6 +303,22 @@ export async function terraformApply(planId: string, approve: boolean, approvedB
     throw createError('Apply requires approve: true', 400, 'CONFIRMATION_REQUIRED');
   }
   let plan = getTerraformPlan(planId);
+  const meta = readWorkspaceMeta(plan.project_path);
+  if (meta.apply === 'never') {
+    throw createError(
+      `${path.basename(plan.project_path)} is a ${meta.kind} workspace and is plan-only; apply is disabled`,
+      403,
+      'TF_APPLY_NOT_ALLOWED',
+    );
+  }
+  const ageSec = Math.floor(Date.now() / 1000) - plan.created_at;
+  if (ageSec > PLAN_MAX_AGE_SEC) {
+    throw createError(
+      `Saved plan is ${Math.round(ageSec / 60)} minutes old (limit ${PLAN_MAX_AGE_SEC / 60}); create a fresh plan`,
+      409,
+      'TF_PLAN_STALE',
+    );
+  }
   if (plan.status === 'created') {
     plan = await approveTerraformPlan(planId, approvedBy || 'operator');
   }
@@ -247,9 +345,7 @@ export async function terraformApply(planId: string, approve: boolean, approvedB
       ['apply', '-input=false', '-no-color', '-auto-approve', plan.plan_file_path],
       600_000,
     );
-    if (result.exitCode !== 0) {
-      throw createError(result.stderr || 'terraform apply failed', 500, 'TF_APPLY_FAILED');
-    }
+    if (result.exitCode !== 0) throw tfError(result.stderr || result.stdout, 'apply');
     const now = Math.floor(Date.now() / 1000);
     getDb()
       .prepare(`UPDATE terraform_plans SET status = 'applied', applied_at = ? WHERE id = ?`)

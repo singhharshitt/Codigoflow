@@ -1,0 +1,8 @@
+{
+  "kind": "aws-read",
+  "title": "AWS inventory (read-only)",
+  "description": "Reads the existing control and managed EC2 instances through data sources. Manages nothing; plan always shows 0 to add/change/destroy.",
+  "cost": "No cost (read-only API calls).",
+  "apply": "never",
+  "requires": "Control node instance role needs ec2:DescribeInstances (read-only)."
+}

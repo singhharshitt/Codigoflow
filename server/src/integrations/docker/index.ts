@@ -163,16 +163,19 @@ export async function containerAction(
   }
   assertContainerId(containerId);
 
+  // Unknown (deleted / mistyped) containers get a quick, specific 404 instead of a slow
+  // generic daemon error. Matching mirrors Docker: full id, name, or unique id prefix.
   const known = await listContainers(true);
   if (!known.some((c) => c.id === containerId || c.name === containerId || c.id.startsWith(containerId))) {
-    // Still attempt — Docker may know short IDs not in formatted list edge cases
+    throw createError(`Container "${containerId}" does not exist (it may have been removed)`, 404, 'CONTAINER_NOT_FOUND');
   }
 
   const result = await runDocker([action, containerId]);
-  return {
-    success: result.exitCode === 0,
-    output: (result.stdout + result.stderr).trim(),
-  };
+  const output = (result.stdout + result.stderr).trim();
+  if (result.exitCode !== 0 && /No such container/i.test(output)) {
+    throw createError(`Container "${containerId}" does not exist (it may have been removed)`, 404, 'CONTAINER_NOT_FOUND');
+  }
+  return { success: result.exitCode === 0, output };
 }
 
 export async function getContainerLogs(containerId: string, tail = 100): Promise<string> {

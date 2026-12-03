@@ -1,11 +1,20 @@
-# Example dynamic inventory placeholder — use after Terraform outputs are verified.
-# Prefer generating a static inventory from Terraform outputs via CódigoFlow.
+# =============================================================================
+# EXAMPLE ONLY - NOT A WORKING INVENTORY. CódigoFlow refuses to run with it.
+# =============================================================================
+# A template for the amazon.aws.aws_ec2 dynamic inventory plugin. It needs the
+# amazon.aws collection, boto3/botocore and EC2 read credentials on the control node,
+# none of which the CódigoFlow lab uses (the lab is addressed by private IP through
+# inventory/ec2.ini). With those missing, ansible-inventory exits 0 but returns zero
+# hosts, which is why it must never be mistaken for a real target.
+#
+# To use it: install the collection + boto3, copy to aws_ec2.yml (file name must end in
+# aws_ec2.yml), tag your instances Project=CodigoFlow, then validate it.
 plugin: amazon.aws.aws_ec2
 regions:
-  - us-east-1
+  - ap-south-1
 filters:
   tag:Project: CodigoFlow
-  tag:ManagedBy: Terraform
+  instance-state-name: running
 keyed_groups:
   - key: tags.Role
     prefix: role

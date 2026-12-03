@@ -9,8 +9,15 @@ describe('workflow run replaces 501', () => {
   let dbPath: string;
   let app: ReturnType<typeof createApp>['app'];
   let httpServer: ReturnType<typeof createApp>['httpServer'];
+  // Workflow runs are privileged: authenticate like a real operator, and keep the
+  // run on the bundled Nagios sample so the test never reaches a live control node.
+  const envKeys = ['DEVOPS_API_TOKEN', 'NAGIOS_STATUS_FILE'] as const;
+  const savedEnv: Record<string, string | undefined> = {};
 
   beforeAll(() => {
+    for (const k of envKeys) savedEnv[k] = process.env[k];
+    process.env.DEVOPS_API_TOKEN = 'operator-test-token';
+    delete process.env.NAGIOS_STATUS_FILE;
     dbPath = path.join(os.tmpdir(), `cf-wf-test-${Date.now()}.db`);
     process.env.DATABASE_PATH = dbPath;
     resetDatabaseForTests(dbPath);
@@ -20,6 +27,10 @@ describe('workflow run replaces 501', () => {
   });
 
   afterAll(async () => {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     closeDatabase();
     if (fs.existsSync(dbPath)) fs.unlinkSync(dbPath);
@@ -44,7 +55,15 @@ describe('workflow run replaces 501', () => {
     expect(created.status).toBe(201);
     const id = created.body.data.id as string;
 
-    const run = await request(app).post(`/api/workflows/${id}/run`);
+    const unauthenticated = await request(app).post(`/api/workflows/${id}/run`);
+    expect(unauthenticated.status).toBe(401);
+
+    const login = await request(app).post('/api/auth/login').send({ token: 'operator-test-token' });
+    expect(login.status).toBe(200);
+    const setCookie = login.headers['set-cookie'];
+    const cookie = Array.isArray(setCookie) ? setCookie[0] : String(setCookie);
+
+    const run = await request(app).post(`/api/workflows/${id}/run`).set('Cookie', cookie);
     expect(run.status).not.toBe(501);
     expect(run.status).toBe(200);
     expect(run.body.success).toBe(true);

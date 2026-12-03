@@ -3,12 +3,7 @@ import { getGitVersion } from '../integrations/git';
 import { getDockerStatus } from '../integrations/docker';
 import { getGitHubStatus } from '../integrations/github';
 import { getAIStatus } from '../integrations/ai';
-import {
-  terraformAdapter,
-  ansibleAdapter,
-  puppetAdapter,
-  nagiosAdapter,
-} from '../integrations/infrastructure';
+import { getInfrastructureStatus } from '../integrations/infrastructure';
 
 interface CacheEntry {
   at: number;
@@ -16,20 +11,27 @@ interface CacheEntry {
 }
 
 let cache: CacheEntry | null = null;
+/** Polling clients share one in-flight refresh rather than stacking SSH/WSL probes. */
+let inflight: Promise<unknown> | null = null;
 
 export async function getIntegrationsStatus(force = false) {
   if (!force && cache && Date.now() - cache.at < STATUS_CACHE_TTL_MS) {
-    return cache.value;
+    return { ...(cache.value as object), meta: { ...(cache.value as { meta: object }).meta, cached: true } };
   }
+  if (inflight) return inflight;
+  inflight = computeIntegrationsStatus(force).finally(() => {
+    inflight = null;
+  });
+  return inflight;
+}
 
-  const [git, docker, terraform, ansible, puppet, nagios] = await Promise.all([
+async function computeIntegrationsStatus(force: boolean) {
+  const [git, docker, infra] = await Promise.all([
     getGitVersion(),
     getDockerStatus(),
-    terraformAdapter.checkAvailability(),
-    ansibleAdapter.checkAvailability(),
-    puppetAdapter.checkAvailability(),
-    nagiosAdapter.checkAvailability(),
+    getInfrastructureStatus(force),
   ]);
+  const { terraform, ansible, puppet, nagios, controlNode } = infra;
 
   const github = getGitHubStatus();
   const ai = getAIStatus();
@@ -61,36 +63,19 @@ export async function getIntegrationsStatus(force = false) {
       baseUrl: ai.baseUrl,
       // Never include API keys
     },
-    terraform: {
-      state: terraform.state,
-      available: terraform.available,
-      version: terraform.version,
-      error: terraform.error,
-    },
-    ansible: {
-      state: ansible.state,
-      available: ansible.available,
-      version: ansible.version,
-      error: ansible.error,
-    },
-    puppet: {
-      state: puppet.state,
-      available: puppet.available,
-      version: puppet.version,
-      error: puppet.error,
-    },
-    nagios: {
-      state: nagios.state,
-      available: nagios.available,
-      error: nagios.error,
-    },
+    terraform,
+    ansible,
+    puppet,
+    nagios,
+    controlNode,
     meta: {
+      checkedAt: new Date().toISOString(),
       aiKeyPresent: ai.configured,
       model: ai.model,
       cached: false,
     },
   };
 
-  cache = { at: Date.now(), value: { ...value, meta: { ...value.meta, cached: false } } };
+  cache = { at: Date.now(), value };
   return value;
 }

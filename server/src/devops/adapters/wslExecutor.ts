@@ -3,6 +3,7 @@ import type { ControlNodeInfo, DevOpsExecutor, ExecRequest, ExecResult } from '.
 import {
   assertSafeArgs,
   assertSafeExecutable,
+  withElevation,
   redactSecrets,
   summarizeCommand,
 } from './sanitize';
@@ -92,6 +93,7 @@ export class WslExecutor implements DevOpsExecutor {
     // `--exec` runs the program directly. `--` would hand the joined argv to the
     // distro's default shell, which expands "$1"/"$@" to empty strings and
     // breaks every cwd-bearing command (and re-introduces shell parsing).
+    const command = withElevation(req.executable, translated.args, req.elevate);
     const wslArgs = ['-d', this.distro, '--exec'];
     if (translated.cwd) {
       // Use bash -lc with validated cwd and executable/args re-joined safely via "$@"
@@ -102,11 +104,11 @@ export class WslExecutor implements DevOpsExecutor {
         'cd "$1" && shift && exec "$@"',
         '_',
         translated.cwd,
-        req.executable,
-        ...translated.args,
+        command.executable,
+        ...command.args,
       );
     } else {
-      wslArgs.push(req.executable, ...translated.args);
+      wslArgs.push(command.executable, ...command.args);
     }
 
     return this.rawWsl(

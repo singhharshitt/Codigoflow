@@ -239,6 +239,7 @@ export async function getCommits(id: string, limit = 30): Promise<CommitEntry[]>
 
 export async function getDiff(id: string, file?: string): Promise<string> {
   const repo = getRepository(id);
+  if (file) assertSafeRepoPath(file);
   const args = file
     ? ['diff', 'HEAD', '--', file]
     : ['diff', 'HEAD'];
@@ -246,10 +247,30 @@ export async function getDiff(id: string, file?: string): Promise<string> {
   return result.stdout;
 }
 
+/**
+ * Git ref names and remotes that come from requests. A leading "-" would be parsed by git as
+ * an option (`git push origin --force`, `git checkout --orphan`), so it is never allowed,
+ * along with the sequences git itself rejects in ref names.
+ */
+export function assertSafeRefName(value: string, what: 'branch' | 'remote'): void {
+  const re = what === 'remote' ? /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/ : /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
+  if (!re.test(value) || value.includes('..') || value.endsWith('.lock') || value.endsWith('/') || value.includes('//')) {
+    throw createError(`Invalid ${what} name`, 400, what === 'remote' ? 'INVALID_REMOTE' : 'INVALID_BRANCH');
+  }
+}
+
+/** File paths from the UI are plain paths: no option-like names and no git pathspec magic (":/", ":(top)"). */
+export function assertSafeRepoPath(file: string): void {
+  if (!file || file.startsWith('-') || file.startsWith(':') || file.includes('\0')) {
+    throw createError(`Invalid file path: ${file.slice(0, 80)}`, 400, 'INVALID_PATH');
+  }
+}
+
 export async function stageFiles(id: string, files: string[]): Promise<void> {
   if (!files || files.length === 0) {
     throw createError('At least one file must be specified for staging', 400, 'NO_FILES');
   }
+  files.forEach(assertSafeRepoPath);
 
   const repo = getRepository(id);
   const sensitive = hasSensitiveFiles(files);
@@ -271,6 +292,7 @@ export async function unstageFiles(id: string, files: string[]): Promise<void> {
   if (!files || files.length === 0) {
     throw createError('At least one file must be specified for unstaging', 400, 'NO_FILES');
   }
+  files.forEach(assertSafeRepoPath);
   const repo = getRepository(id);
   await withRepoLock(repo.path, async () => {
     for (const file of files) {
@@ -295,9 +317,7 @@ export async function checkoutBranch(
   branch: string,
   force = false,
 ): Promise<{ branch: string; warning?: string }> {
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch)) {
-    throw createError('Invalid branch name', 400, 'INVALID_BRANCH');
-  }
+  assertSafeRefName(branch, 'branch');
   const repo = getRepository(id);
   return withRepoLock(repo.path, async () => {
     const status = await runGitCommand(repo.path, ['status', '--porcelain=v1']);
@@ -348,6 +368,22 @@ export async function commitChanges(
   });
 }
 
+/** Turns git push stderr into an actionable error (and says whether retrying makes sense). */
+export function classifyPushError(stderr: string) {
+  const s = stderr.trim();
+  const first = s.split(/\r?\n/).find((l) => l.trim()) ?? 'unknown error';
+  if (/Authentication failed|could not read Username|Permission denied \(publickey\)|403|Invalid username or password/i.test(s)) {
+    return createError(`Push failed: authentication was refused by the remote (check your Git credentials / token). ${first}`, 401, 'GIT_AUTH_FAILED');
+  }
+  if (/Could not resolve host|Connection timed out|unable to access|Failed to connect|Network is unreachable/i.test(s)) {
+    return createError(`Push failed: the remote could not be reached (network). Retry when online. ${first}`, 502, 'GIT_NETWORK');
+  }
+  if (/\[rejected\]|non-fast-forward|fetch first/i.test(s)) {
+    return createError('Push rejected: the remote has commits you do not have. Pull/rebase first; nothing was overwritten.', 409, 'GIT_PUSH_REJECTED');
+  }
+  return createError(`Push failed: ${first}`, 500, 'PUSH_FAILED');
+}
+
 export async function pushChanges(
   id: string,
   remote = 'origin',
@@ -357,21 +393,26 @@ export async function pushChanges(
   if (confirm === false) {
     throw createError('Push requires explicit confirmation', 400, 'CONFIRMATION_REQUIRED');
   }
-  if (!/^[A-Za-z0-9._-]+$/.test(remote)) {
-    throw createError('Invalid remote name', 400, 'INVALID_REMOTE');
-  }
+  assertSafeRefName(remote, 'remote');
+  if (branch !== undefined) assertSafeRefName(branch, 'branch');
 
   const repo = getRepository(id);
   return withRepoLock(repo.path, async () => {
     const currentBranch =
       branch ??
       (await runGitCommand(repo.path, ['rev-parse', '--abbrev-ref', 'HEAD'])).stdout.trim();
+    if (currentBranch === 'HEAD') {
+      throw createError('Detached HEAD: check out a branch before pushing', 409, 'DETACHED_HEAD');
+    }
+    assertSafeRefName(currentBranch, 'branch');
+    const hasRemote = await runGitCommand(repo.path, ['remote', 'get-url', remote]);
+    if (hasRemote.exitCode !== 0) {
+      throw createError(`This repository has no remote named "${remote}"; add one before pushing`, 400, 'GIT_NO_REMOTE');
+    }
     const result = await runGitCommand(repo.path, ['push', remote, currentBranch], {
       timeoutMs: 60_000,
     });
-    if (result.exitCode !== 0) {
-      throw createError(`Push failed: ${result.stderr}`, 500, 'PUSH_FAILED');
-    }
+    if (result.exitCode !== 0) throw classifyPushError(result.stderr);
     return result.stdout + result.stderr;
   });
 }

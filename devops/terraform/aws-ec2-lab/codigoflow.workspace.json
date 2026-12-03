@@ -1,0 +1,8 @@
+{
+  "kind": "aws-proposed",
+  "title": "AWS EC2 lab (proposed)",
+  "description": "Plans one NEW private t3.micro Ubuntu instance (no public IP, IMDSv2, encrypted 8 GB gp3). Existing instances are untouched.",
+  "cost": "If applied: roughly USD 0.011/hour for t3.micro in ap-south-1 plus about USD 0.80/month for 8 GB gp3 (estimate - check AWS pricing).",
+  "apply": "approval-required",
+  "requires": "Plan needs no AWS read permissions. Apply would need ec2:RunInstances, which is not granted."
+}

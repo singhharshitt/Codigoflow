@@ -1,0 +1,17 @@
+---
+# Shared variables for every inventory in this directory (ec2.ini, lab.ini).
+# Ansible loads group_vars/ from next to the inventory file (or the playbook), so this file
+# lives in inventory/group_vars/ - a group_vars/ folder at the project root is NOT read when
+# playbooks live in playbooks/ and inventories in inventory/ (that caused
+# "'project_name' is undefined" in the common role).
+# Host/group vars inside the .ini files ([codigoflow:vars]) take precedence over these.
+project_name: CodigoFlow
+managed_by: Ansible
+app_user: codigoflow
+app_http_port: 8080
+app_root: /opt/codigoflow/app
+docker_required: true
+environment_name: DevOpsLab
+# Host nginx from the webserver role. 8080 is already used by the Docker "codigoflow-nginx"
+# container (deploy/rollback demo), so the sample site listens on its own port.
+webserver_listen_port: 8090

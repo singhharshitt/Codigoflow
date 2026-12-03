@@ -47,11 +47,13 @@ describe('terraform plan on a remote (SSH) control node', () => {
 
     expect(plan.planHash).toBe(HASH);
     const calls = runDevOps.mock.calls.map(([r]) => r.executable);
-    expect(calls).toEqual(['mkdir', 'terraform', 'sha256sum']);
-    expect(runDevOps.mock.calls[0][0].args[0]).toBe('-p');
+    // workspace select, then mkdir, plan, hash
+    expect(calls).toEqual(['terraform', 'mkdir', 'terraform', 'sha256sum']);
+    expect(runDevOps.mock.calls[0][0].args.slice(0, 3)).toEqual(['workspace', 'select', 'default']);
+    expect(runDevOps.mock.calls[1][0].args[0]).toBe('-p');
     // Same path for -out and for the hash check
-    const out = (runDevOps.mock.calls[1][0].args as string[]).find((a) => a.startsWith('-out='))!.slice(5);
-    expect(runDevOps.mock.calls[2][0].args[0]).toBe(out);
+    const out = (runDevOps.mock.calls[2][0].args as string[]).find((a) => a.startsWith('-out='))!.slice(5);
+    expect(runDevOps.mock.calls[3][0].args[0]).toBe(out);
   });
 
   it('refuses approval when the remote plan file changed', async () => {

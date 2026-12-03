@@ -1,3 +1,4 @@
+import https from 'node:https';
 import OpenAI from 'openai';
 import { NVIDIA_DEFAULT_BASE_URL, NVIDIA_DEFAULT_MODEL } from '../../config/constants';
 import { createError, type ApiError } from '../../middleware/errorHandler';
@@ -177,6 +178,14 @@ export function resolveProvider(providerId?: string | null): ProviderConfig {
 
 const clientCache = new Map<string, OpenAI>();
 
+/**
+ * The SDK's default agent keeps idle sockets for minutes. Mobile/NAT networks silently drop
+ * idle connections, so a request reusing one hangs until the full timeout before the retry
+ * succeeds (seen as 30-75 s answers that take 1-2 s directly). Idle sockets are discarded
+ * after 10 s instead; in-flight requests are unaffected (they use the request timeout).
+ */
+const aiHttpAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 5_000, timeout: 10_000, maxSockets: 16 });
+
 function clientFor(p: ProviderConfig, keyIndex: number, timeoutMs: number): OpenAI {
   const cacheKey = `${p.id}|${p.baseUrl}|${keyIndex}|${timeoutMs}`;
   let client = clientCache.get(cacheKey);
@@ -186,6 +195,7 @@ function clientFor(p: ProviderConfig, keyIndex: number, timeoutMs: number): Open
       baseURL: p.baseUrl,
       timeout: timeoutMs,
       maxRetries: 0, // bounded retries are handled below
+      httpAgent: p.baseUrl.startsWith('https:') ? aiHttpAgent : undefined,
     });
     clientCache.set(cacheKey, client);
   }
@@ -292,7 +302,12 @@ export interface ChatResult {
   providerLabel: string;
   model: string;
   latencyMs: number;
+  /** set when the default provider was unavailable and another one answered */
+  fallbackFrom?: { provider: string; providerLabel: string; code: string };
 }
+
+/** Outage-type failures where another provider can still answer the same request. */
+const FALLBACK_CODES = new Set(['AI_PROVIDER_UNAVAILABLE', 'AI_TIMEOUT', 'AI_RATE_LIMIT', 'AI_QUOTA_EXCEEDED']);
 
 function effectiveTimeout(p: ProviderConfig, opts: ChatOptions): number {
   const fromSettings = getSetting<number | null>('ai.timeoutMs', null);
@@ -304,7 +319,27 @@ function effectiveTimeout(p: ProviderConfig, opts: ChatOptions): number {
  * read-only, so retrying is safe). Key failover within a provider on 401/429.
  */
 export async function chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<ChatResult> {
-  const p = resolveProvider(opts.providerId);
+  const primary = resolveProvider(opts.providerId);
+  try {
+    return await chatWithProvider(primary, messages, opts);
+  } catch (err) {
+    const e = err as ApiError;
+    // An explicitly chosen provider (e.g. a provider test) must report its own failure.
+    if (opts.providerId || !FALLBACK_CODES.has(String(e.code)) || opts.signal?.aborted) throw err;
+    for (const alt of listProviders().filter((x) => x.id !== primary.id)) {
+      try {
+        logger.warn({ requestId: opts.requestId, from: primary.id, to: alt.id, code: e.code }, 'AI provider fallback');
+        const r = await chatWithProvider(alt, messages, { ...opts, retries: Math.min(opts.retries ?? 1, 1) });
+        return { ...r, fallbackFrom: { provider: primary.id, providerLabel: primary.label, code: String(e.code) } };
+      } catch {
+        // try the next provider; the primary's error is reported if all fail
+      }
+    }
+    throw err;
+  }
+}
+
+async function chatWithProvider(p: ProviderConfig, messages: ChatMessage[], opts: ChatOptions): Promise<ChatResult> {
   const tmo = effectiveTimeout(p, opts);
   const maxAttempts = 1 + Math.min(Math.max(opts.retries ?? 2, 0), 3);
   const started = Date.now();
@@ -334,6 +369,9 @@ export async function chat(messages: ChatMessage[], opts: ChatOptions = {}): Pro
       }
     }
     if (!lastErr || !isRetryable(lastErr) || attempt === maxAttempts - 1 || opts.signal?.aborted) break;
+    // A request that hung for the whole timeout usually hangs again; when another provider
+    // can answer, hand over to it instead of waiting another full timeout here.
+    if (lastErr.code === 'AI_TIMEOUT' && !opts.providerId && listProviders().length > 1) break;
     const backoff = Math.min(4_000, 500 * 2 ** attempt) + Math.floor(Math.random() * 200);
     logger.warn({ requestId: opts.requestId, provider: p.id, code: lastErr.code, attempt, backoff }, 'AI request retry');
     await sleep(backoff, opts.signal).catch(() => undefined);

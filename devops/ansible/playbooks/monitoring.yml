@@ -1,0 +1,8 @@
+---
+# Stages the local Nagios plugin directory and reports whether the standard plugins exist.
+- name: Prepare monitoring plugin paths
+  hosts: codigoflow
+  become: true
+  tags: [monitoring]
+  roles:
+    - monitoring

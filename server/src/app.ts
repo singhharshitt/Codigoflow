@@ -27,6 +27,7 @@ import workflowsRouter from './routes/workflows';
 import integrationsRouter from './routes/integrations';
 import devopsRouter from './routes/devops';
 import authRouter from './routes/auth';
+import { csrfGuard } from './middleware/csrfGuard';
 import { registerSockets } from './sockets';
 
 import { getDockerStatus } from './integrations/docker';
@@ -72,6 +73,8 @@ export function createApp() {
     },
   });
   app.use('/api', limiter);
+  // Refuse state-changing requests sent by other websites open in the user's browser.
+  app.use('/api', csrfGuard);
 
   const authLoginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,

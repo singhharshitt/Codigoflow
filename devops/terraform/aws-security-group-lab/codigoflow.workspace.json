@@ -1,0 +1,8 @@
+{
+  "kind": "aws-proposed",
+  "title": "AWS security group lab (proposed)",
+  "description": "Plans one new security group in the existing VPC: tcp/8080 from the private VPC range only, no SSH (Session Manager is used).",
+  "cost": "Security groups are free.",
+  "apply": "approval-required",
+  "requires": "Plan needs no AWS read permissions. Apply would need ec2:CreateSecurityGroup, which is not granted."
+}

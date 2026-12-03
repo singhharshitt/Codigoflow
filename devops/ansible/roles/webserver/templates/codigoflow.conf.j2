@@ -1,5 +1,5 @@
 server {
-    listen {{ app_http_port }} default_server;
+    listen {{ webserver_listen_port }};
     server_name _;
     root {{ app_root }};
     index index.html;

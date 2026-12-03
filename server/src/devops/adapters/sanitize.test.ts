@@ -33,3 +33,26 @@ describe('redactSecrets output cleanup', () => {
     expect(redactSecrets('\u001b[1;31mError: No more routes to ca\u001b[0m')).toBe('Error: No more routes to ca');
   });
 });
+
+describe('withElevation', () => {
+  const { withElevation, assertSafeExecutable: assertExe } = jest.requireActual('./sanitize') as typeof import('./sanitize');
+
+  it('leaves non-elevated requests untouched', () => {
+    expect(withElevation('terraform', ['plan'], false)).toEqual({ executable: 'terraform', args: ['plan'] });
+  });
+
+  it('prefixes non-interactive sudo for Puppet only', () => {
+    expect(withElevation('puppet', ['agent', '--test'], true)).toEqual({
+      executable: 'sudo',
+      args: ['-n', '--', 'puppet', 'agent', '--test'],
+    });
+    expect(withElevation('puppetserver', ['ca', 'list'], true).args.slice(0, 3)).toEqual(['-n', '--', 'puppetserver']);
+  });
+
+  it('refuses to elevate anything else, and sudo itself is never allowlisted', () => {
+    for (const exe of ['bash', 'cat', 'ansible-playbook', 'terraform']) {
+      expect(() => withElevation(exe, [], true)).toThrow(/may not run elevated/);
+    }
+    expect(() => assertExe('sudo')).toThrow();
+  });
+});

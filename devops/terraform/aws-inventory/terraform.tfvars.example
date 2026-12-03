@@ -1,0 +1,4 @@
+instance_ids = {
+  control = "i-xxxxxxxxxxxxxxxxx"
+  managed = "i-xxxxxxxxxxxxxxxxx"
+}

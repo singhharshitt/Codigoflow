@@ -14,6 +14,7 @@ import {
   testProvider,
   toPublic,
   type ChatMessage,
+  type ChatResult,
 } from './providers';
 
 import { redactSecrets, truncate } from './redact';
@@ -275,20 +276,23 @@ export async function askAssistant(
   codeContext?: string,
   history?: { role: 'user' | 'assistant'; content: string }[],
   providerId?: string | null,
-): Promise<string> {
-  const result = await chat(buildCopilotMessages({ question, codeContext, history }), { providerId });
-  return result.text;
+): Promise<ChatResult> {
+  return chat(buildCopilotMessages({ question, codeContext, history }), { providerId });
 }
 
 /** Test the default provider (legacy /api/ai/connection). */
-export async function checkConnection(): Promise<{
+/** Live test of one provider (default when omitted): a few-token request. */
+export async function checkConnection(providerId?: string): Promise<{
   ok: boolean;
   model: string;
   provider?: string;
   error?: string;
   keySlots?: number;
 }> {
-  const id = getDefaultProviderId();
+  const id = providerId
+    ? listProviders().find((p) => p.id === providerId)?.id
+    : getDefaultProviderId();
+  if (providerId && !id) return { ok: false, model: '', provider: providerId, error: 'unknown_provider', keySlots: 0 };
   if (!id) return { ok: false, model: '', error: 'not_configured', keySlots: 0 };
   const r = await testProvider(id);
   return {

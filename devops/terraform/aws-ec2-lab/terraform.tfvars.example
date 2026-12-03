@@ -1,0 +1,2 @@
+ami_id    = "ami-xxxxxxxx"
+subnet_id = "subnet-xxxxxxxx"

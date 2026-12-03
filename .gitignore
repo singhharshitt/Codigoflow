@@ -151,8 +151,17 @@ __pycache__/
 
 # EC2-specific Ansible files
 ansible/inventory.ini
+devops/ansible/inventory/ec2.ini
 ansible/test-auto-rollback.yml
 
 # SSH credentials
 id_rsa
 id_ed25519
+
+# Exported run evidence (hostnames/private IPs); regenerate with scripts/demo/export-evidence.mjs
+docs/demo-evidence/
+
+# Timestamped local backups made during demo hardening (never commit)
+*.bak-*
+*.pre-*
+devops/ansible-backup-*.zip

@@ -15,6 +15,7 @@ export const ALLOWED_EXECUTABLES = new Set([
   'puppetserver',
   'nagios',
   'nagios3',
+  'nagios4',
   'wsl',
   'ssh',
   'which',
@@ -30,6 +31,26 @@ export const ALLOWED_EXECUTABLES = new Set([
   'mkdir',
   'sha256sum',
 ]);
+
+/**
+ * Binaries that may run as root (ExecRequest.elevate). Puppet agent runs and CA
+ * operations need root's SSL directory; nothing else is elevated. `sudo` itself is
+ * deliberately not in ALLOWED_EXECUTABLES, so callers cannot elevate arbitrary commands.
+ */
+export const PRIVILEGED_EXECUTABLES = new Set(['puppet', 'puppetserver']);
+
+/** Prefix argv with non-interactive sudo when elevation is requested and permitted. */
+export function withElevation(
+  executable: string,
+  args: string[],
+  elevate: boolean | undefined,
+): { executable: string; args: string[] } {
+  if (!elevate) return { executable, args };
+  if (!PRIVILEGED_EXECUTABLES.has(executable)) {
+    throw createError(`Executable '${executable}' may not run elevated`, 403, 'EXEC_ELEVATION_FORBIDDEN');
+  }
+  return { executable: 'sudo', args: ['-n', '--', executable, ...args] };
+}
 
 export function assertSafeExecutable(name: string): void {
   if (!SAFE_EXECUTABLE.test(name) || !ALLOWED_EXECUTABLES.has(name)) {

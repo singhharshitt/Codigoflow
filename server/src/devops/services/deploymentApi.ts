@@ -158,6 +158,19 @@ export async function executeDeployment(action: DeploymentAction): Promise<{
   };
 }
 
+/**
+ * ECONNREFUSED means nothing listens locally (tunnel down). A reset/closed socket
+ * means the tunnel accepted the connection but nothing answered on the EC2 side.
+ */
+function unreachableMessage(error: unknown, display: string): string {
+  const cause = (error as { cause?: { code?: string } } | null)?.cause;
+  const code = cause?.code ?? (error as { code?: string } | null)?.code;
+  if (code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' || code === 'EPIPE') {
+    return `Tunnel at ${display} is open, but FastAPI on the control EC2 is not responding (is uvicorn running on 127.0.0.1:8000?)`;
+  }
+  return `Cannot reach ${display}. The deployment tunnel is down: run scripts\\demo\\tunnel.ps1 (it reconnects and self-heals; start-demo.ps1 starts it automatically)`;
+}
+
 export type DeploymentConnectionState =
   | 'ready'
   | 'not_configured'
@@ -278,7 +291,7 @@ export async function checkDeploymentConnection(): Promise<DeploymentConnectionS
       target: target.display,
       message: isTimeout(error)
         ? `No response from ${target.display} within ${PROBE_TIMEOUT_MS / 1000}s`
-        : `Cannot reach ${target.display}. Start the SSH tunnel (see docs/ec2-integration.md)`,
+        : unreachableMessage(error, target.display),
     };
   }
 }

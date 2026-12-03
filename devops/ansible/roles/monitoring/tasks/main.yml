@@ -1,14 +1,21 @@
 ---
 - name: Ensure monitoring plugin directory exists
   ansible.builtin.file:
-    path: /usr/local/lib/nagios/plugins
+    path: "{{ monitoring_plugin_dir }}"
     state: directory
     mode: "0755"
   tags: [monitoring]
 
-- name: Note ownership boundary
+- name: Check standard Nagios plugins are present
+  ansible.builtin.stat:
+    path: /usr/lib/nagios/plugins/check_load
+  register: monitoring_check_load
+  tags: [monitoring]
+
+- name: Report monitoring readiness
   ansible.builtin.debug:
     msg: >-
+      Nagios plugins {{ 'present' if monitoring_check_load.stat.exists else 'missing (install monitoring-plugins-basic)' }}.
       Ansible stages plugin paths; Nagios owns runtime monitoring config.
       Puppet owns OS baseline packages/services when both are used.
   tags: [ownership]
