@@ -7,6 +7,8 @@
     - application
   tasks:
     - name: Deploy application with error handling
+      # Verifies the real result; in --check nothing was written, so there is nothing to verify.
+      when: not ansible_check_mode
       block:
         - name: Ensure application role content is present
           ansible.builtin.stat:

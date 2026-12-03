@@ -1,0 +1,8 @@
+{
+  "kind": "aws-proposed",
+  "title": "AWS S3 lab (proposed)",
+  "description": "Plans one private bucket (public access blocked, AES256 encryption, versioning).",
+  "cost": "An empty bucket costs nothing; storage is about USD 0.025/GB-month in ap-south-1 (estimate).",
+  "apply": "approval-required",
+  "requires": "Plan needs no AWS read permissions. Apply would need s3:CreateBucket, which is not granted."
+}

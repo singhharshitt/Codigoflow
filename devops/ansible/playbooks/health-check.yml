@@ -9,12 +9,14 @@
       args:
         executable: /bin/bash
       changed_when: false
+      check_mode: false # read-only; must run in --check too
       register: disk
       tags: [disk]
 
     - name: Show uptime
       ansible.builtin.command: uptime
       changed_when: false
+      check_mode: false # read-only
       register: uptime_out
       tags: [uptime]
 
@@ -25,11 +27,12 @@
         timeout: 5
       register: http_check
       failed_when: false
+      check_mode: false # GET probe only
       tags: [http]
 
     - name: Report health
       ansible.builtin.debug:
         msg:
-          disk: "{{ disk.stdout_lines | default([]) | first }}"
+          disk: "{{ ((disk.stdout_lines | default([], true)) + ['n/a', 'n/a'])[1] }}"
           uptime: "{{ uptime_out.stdout | default('n/a') }}"
           http_status: "{{ http_check.status | default('unreachable') }}"

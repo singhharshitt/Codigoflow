@@ -8,17 +8,24 @@
 
 - name: Install baseline packages
   ansible.builtin.package:
-    name:
-      - curl
-      - ca-certificates
-      - git
-      - htop
+    name: "{{ common_baseline_packages }}"
     state: present
   tags: [packages]
+
+# Ubuntu's pam_motd reads /etc/motd.d, but the directory does not exist by default.
+- name: Ensure MOTD fragment directory exists
+  ansible.builtin.file:
+    path: "{{ common_motd_dir }}"
+    state: directory
+    mode: "0755"
+  register: common_motd_dir_result
+  tags: [motd]
 
 - name: Deploy managed MOTD fragment
   ansible.builtin.template:
     src: motd.j2
-    dest: /etc/motd.d/codigoflow
+    dest: "{{ common_motd_dir }}/codigoflow"
     mode: "0644"
+  # In --check the directory is only "would be created", so the template cannot be checked yet.
+  when: not (ansible_check_mode and common_motd_dir_result.changed)
   tags: [motd]

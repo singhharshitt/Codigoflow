@@ -13,6 +13,7 @@
   register: docker_version
   changed_when: false
   failed_when: false
+  check_mode: false # read-only probe; without this --check skips it and docker_version.rc is undefined
 
 - name: Install docker.io from distro packages
   ansible.builtin.package:
@@ -25,4 +26,7 @@
     name: docker
     state: started
     enabled: true
-  when: docker_required | bool
+  when:
+    - docker_required | bool
+    # In --check on a host without Docker the service does not exist yet.
+    - not (ansible_check_mode and docker_version.rc != 0)

@@ -1,6 +1,9 @@
 ---
+# Changes hosts: installs nginx and a sample site on webserver_listen_port (8090).
+# Targets the app group only: the control node (management) runs Apache on :80 for the Nagios
+# web UI, and the nginx package cannot install alongside it. The role also guards this.
 - name: Configure web server for sample app
-  hosts: app:management
+  hosts: app
   become: true
   tags: [webserver]
   roles:

@@ -1,0 +1,4 @@
+---
+app_root: /opt/codigoflow/app
+# Not 8080: the Docker codigoflow-nginx container binds 127.0.0.1:8080 on the managed node.
+webserver_listen_port: 8090

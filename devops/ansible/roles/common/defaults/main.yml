@@ -1,0 +1,11 @@
+---
+# Lowest-precedence fallbacks so the role also works outside this inventory directory.
+project_name: CodigoFlow
+environment_name: DevOpsLab
+managed_by: Ansible
+common_motd_dir: /etc/motd.d
+common_baseline_packages:
+  - curl
+  - ca-certificates
+  - git
+  - htop

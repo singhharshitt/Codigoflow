@@ -4,15 +4,18 @@
     path: "{{ app_root }}"
     state: directory
     mode: "0755"
+  register: application_root_result
 
 - name: Deploy sample index page
   ansible.builtin.template:
     src: index.html.j2
     dest: "{{ app_root }}/index.html"
     mode: "0644"
+  when: not (ansible_check_mode and application_root_result.changed)
 
 - name: Deploy simple static health marker
   ansible.builtin.copy:
     content: "codigoflow-ok\n"
     dest: "{{ app_root }}/health.txt"
     mode: "0644"
+  when: not (ansible_check_mode and application_root_result.changed)

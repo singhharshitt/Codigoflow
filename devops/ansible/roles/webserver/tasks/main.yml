@@ -1,15 +1,43 @@
 ---
+# Safety: Ubuntu's nginx package starts a default site on port 80 during install. On a host
+# where another server already owns :80 (the control node runs Apache for the Nagios UI) the
+# install would fail half-way and leave dpkg broken, so refuse up front with a clear message.
+- name: Check whether nginx is already installed
+  ansible.builtin.command: dpkg-query -W -f=${Status} nginx
+  register: webserver_nginx_pkg
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check what is listening on port 80
+  ansible.builtin.shell: ss -Hltnp 'sport = :80' || true
+  register: webserver_port80
+  changed_when: false
+  check_mode: false
+
+- name: Refuse to install nginx where another server owns port 80
+  ansible.builtin.assert:
+    that:
+      - "'install ok installed' in webserver_nginx_pkg.stdout or webserver_port80.stdout | trim == '' or 'nginx' in webserver_port80.stdout"
+    fail_msg: >-
+      Port 80 on {{ inventory_hostname }} is used by another server ({{ webserver_port80.stdout | trim }}).
+      Installing the nginx package here would fail. Target the app group (managed node) instead.
+    quiet: true
+
 - name: Install nginx
   ansible.builtin.package:
     name: nginx
     state: present
+  register: webserver_install
 
-- name: Deploy nginx site for CódigoFlow sample app
+- name: Deploy nginx site for CodigoFlow sample app
   ansible.builtin.template:
     src: codigoflow.conf.j2
     dest: /etc/nginx/sites-available/codigoflow
     mode: "0644"
   notify: Reload nginx
+  # In --check on a host without nginx, /etc/nginx does not exist yet.
+  when: not (ansible_check_mode and webserver_install.changed)
 
 - name: Enable site
   ansible.builtin.file:
@@ -17,9 +45,11 @@
     dest: /etc/nginx/sites-enabled/codigoflow
     state: link
   notify: Reload nginx
+  when: not (ansible_check_mode and webserver_install.changed)
 
 - name: Ensure nginx is running
   ansible.builtin.service:
     name: nginx
     state: started
     enabled: true
+  when: not (ansible_check_mode and webserver_install.changed)

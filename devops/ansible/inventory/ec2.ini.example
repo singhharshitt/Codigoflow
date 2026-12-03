@@ -1,0 +1,18 @@
+# CódigoFlow AWS EC2 lab inventory (template). Copy to ec2.ini (gitignored) on the
+# control node checkout and on your PC. Commands run ON the control node, so the
+# managed node is addressed by its VPC private IP.
+
+[management]
+codigoflow-control ansible_host=127.0.0.1 ansible_connection=local
+
+[app]
+codigoflow-managed ansible_host=<managed-private-ip> ansible_user=ubuntu ansible_ssh_private_key_file=/home/ubuntu/.ssh/codigoflow_managed
+
+[codigoflow:children]
+management
+app
+
+[codigoflow:vars]
+ansible_python_interpreter=/usr/bin/python3
+app_http_port=8080
+app_root=/opt/codigoflow/app

@@ -1,0 +1,4 @@
+---
+project_name: CodigoFlow
+environment_name: DevOpsLab
+app_root: /opt/codigoflow/app

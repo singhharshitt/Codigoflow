@@ -1,0 +1,8 @@
+{
+  "kind": "local",
+  "title": "Local lab (no cloud)",
+  "description": "null + local providers only: a marker resource and a generated inventory hint file on the control node.",
+  "cost": "No cost.",
+  "apply": "approval-required",
+  "requires": "Nothing."
+}
