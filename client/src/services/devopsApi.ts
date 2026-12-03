@@ -1,5 +1,31 @@
 import { apiRequest } from './http';
 
+export interface PuppetAgentNode {
+  id: string;
+  label: string;
+  target?: string;
+}
+
+export interface PuppetCertificate {
+  name: string;
+  state: 'signed' | 'requested' | 'revoked';
+  fingerprint?: string;
+}
+
+export interface PuppetAgentsResponse {
+  nodes: PuppetAgentNode[];
+  certificates: { available: boolean; certificates: PuppetCertificate[]; output: string; error?: string };
+}
+
+export interface PuppetRunResult {
+  node?: string;
+  exitCode: number;
+  noop: boolean;
+  changed: boolean;
+  drift?: boolean;
+  output: string;
+}
+
 export type DeploymentConnectionState =
   | 'ready'
   | 'not_configured'
@@ -37,7 +63,9 @@ export const devopsApi = {
         timeout: 200_000,
       }),
   },
-  status: () => apiRequest('/devops/status'),
+  /** `refresh` forces a fresh control-node probe; otherwise the server answers from cache. */
+  status: (refresh = false) =>
+    apiRequest('/devops/status', refresh ? { params: { refresh: '1' }, timeout: 90_000 } : undefined),
   preflight: () => apiRequest('/devops/preflight'),
   pipeline: () => apiRequest('/devops/pipeline'),
   labStatus: () => apiRequest('/devops/lab/status'),
@@ -103,9 +131,16 @@ export const devopsApi = {
     facts: () => apiRequest('/devops/puppet/facts'),
     validate: (manifest: string) =>
       apiRequest('/devops/puppet/manifests/validate', { method: 'POST', data: { manifest } }),
-    noop: () => apiRequest('/devops/puppet/agent/noop', { method: 'POST', data: {} }),
-    agentRun: (approve: boolean) =>
-      apiRequest('/devops/puppet/agent/run', { method: 'POST', data: { approve } }),
+    agents: () => apiRequest<PuppetAgentsResponse>('/devops/puppet/agents'),
+    /** `node`: 'control' (default) or a name from PUPPET_AGENT_NODES on the server */
+    noop: (node?: string) =>
+      apiRequest('/devops/puppet/agent/noop', { method: 'POST', data: node ? { node } : {}, timeout: 320_000 }),
+    agentRun: (approve: boolean, node?: string) =>
+      apiRequest('/devops/puppet/agent/run', {
+        method: 'POST',
+        data: node ? { approve, node } : { approve },
+        timeout: 320_000,
+      }),
     apply: (manifest: string, approve: boolean, noop = false) =>
       apiRequest('/devops/puppet/apply', { method: 'POST', data: { manifest, approve, noop } }),
     signCert: (certname: string, approve: boolean) =>
@@ -136,6 +171,8 @@ export const devopsApi = {
 export const workflowApi = {
   list: () => apiRequest('/workflows'),
   save: (workflow: unknown) => apiRequest('/workflows', { method: 'POST', data: workflow }),
+  update: (id: string, workflow: unknown) =>
+    apiRequest(`/workflows/${encodeURIComponent(id)}`, { method: 'PUT', data: workflow }),
   get: (id: string) => apiRequest(`/workflows/${id}`),
   validate: (id: string) => apiRequest(`/workflows/${id}/validate`, { method: 'POST' }),
   run: (id: string) => apiRequest(`/workflows/${id}/run`, { method: 'POST' }),

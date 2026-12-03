@@ -23,10 +23,10 @@ export function DevOpsOverviewPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (refresh = false) => {
     setLoading(true);
     setError(null);
-    const [st, jb] = await Promise.all([devopsApi.status(), jobsApi.list(20)]);
+    const [st, jb] = await Promise.all([devopsApi.status(refresh), jobsApi.list(20)]);
     if (!st.success) setError(st.error?.message ?? 'Failed to load DevOps status');
     else setStatus((st.data as Record<string, unknown>) ?? null);
     if (jb.success) setJobs(jb.data ?? []);
@@ -46,7 +46,7 @@ export function DevOpsOverviewPage() {
         title="DevOps Control Center"
         description="Unified Terraform, Ansible, Puppet, and Nagios operations with live tool detection."
         action={
-          <Button variant="secondary" onClick={() => void load()}>
+          <Button variant="secondary" onClick={() => void load(true)}>
             <RefreshCw className="w-4 h-4" /> Refresh
           </Button>
         }
@@ -107,8 +107,15 @@ export function DevOpsOverviewPage() {
                       {t.version || t.error || t.installHint || '—'}
                     </div>
                   </div>
+                  {/* An unreachable node says nothing about installation; label it as such. */}
                   <Badge variant={t.available ? 'success' : 'warning'}>
-                    {t.available ? 'installed' : 'not installed'}
+                    {t.available
+                      ? 'installed'
+                      : /control node unavailable/i.test(t.error ?? '')
+                        ? 'node offline'
+                        : /not found/i.test(t.error ?? '')
+                          ? 'not installed'
+                          : 'error'}
                   </Badge>
                 </div>
               ))}

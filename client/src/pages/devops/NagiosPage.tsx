@@ -2,8 +2,19 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { devopsApi } from '../../services/devopsApi';
 import { PageHeader, Button, Alert, Card, Badge, LoadingSpinner } from '../../components/ui';
+import { OperatorSessionNotice } from '../../components/devops/OperatorSessionNotice';
 
-function stateVariant(label: string): 'success' | 'warning' | 'error' | 'muted' {
+function ago(sec: unknown): string {
+  const s = Number(sec);
+  if (!Number.isFinite(s)) return 'never checked';
+  if (s < 90) return `${Math.round(s)} s ago`;
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3600)} h ago`;
+}
+
+/** A stale result is never shown green: old "OK" data is not current health. */
+function stateVariant(label: string, stale?: unknown): 'success' | 'warning' | 'error' | 'muted' {
+  if (stale === true) return 'muted';
   if (label === 'UP' || label === 'OK') return 'success';
   if (label === 'WARNING') return 'warning';
   if (label === 'DOWN' || label === 'CRITICAL' || label === 'UNREACHABLE') return 'error';
@@ -51,16 +62,26 @@ export function NagiosPage() {
           </Button>
         }
       />
+      <OperatorSessionNotice />
+      {/* Never claim "sample" or "live" before the server has said which source it uses. */}
       <Alert
-        variant={status?.isSampleData === false ? 'info' : 'warning'}
+        variant={
+          !status ? 'info' : status.statusError ? 'error' : status.stale ? 'warning' : status.isSampleData === false ? 'info' : 'warning'
+        }
         className="relative z-10"
       >
-        {status?.isSampleData === false
-          ? String(status?.note ?? 'Live / configured Nagios status file.')
-          : String(
-              status?.note ??
-                'Sample monitoring data only — not live Nagios. Set NAGIOS_STATUS_FILE for real status.',
-            )}
+        {!status
+          ? loading
+            ? 'Checking the Nagios status source…'
+            : 'Nagios status unavailable from the CódigoFlow server.'
+          : status.statusError
+            ? `Live Nagios status unavailable: ${String(status.statusError)}`
+            : status.isSampleData === false
+              ? String(status.note ?? 'Live / configured Nagios status file.')
+              : String(
+                  status.note ??
+                    'Sample monitoring data only — not live Nagios. Set NAGIOS_STATUS_FILE for real status.',
+                )}
       </Alert>
 
       {loading ? (
@@ -70,9 +91,15 @@ export function NagiosPage() {
       ) : (
         <div className="relative z-10 space-y-4">
           <Card className="flex flex-wrap gap-3 items-center">
-            <Badge variant={status?.isSampleData ? 'warning' : 'success'}>
-              {status?.isSampleData ? 'sample data' : 'configured source'}
+            <Badge variant={status?.isSampleData ? 'warning' : status?.stale ? 'warning' : 'success'}>
+              {status?.isSampleData ? 'sample data' : status?.stale ? 'live source - STALE' : 'live'}
             </Badge>
+            {status?.readAt ? (
+              <span className="text-xs text-cf-faint">
+                read {new Date(Number(status.readAt) * 1000).toLocaleTimeString()}
+                {status.statusAgeSec != null ? ` · Nagios wrote it ${ago(status.statusAgeSec)}` : ''}
+              </span>
+            ) : null}
             <Badge variant={status?.available || status?.statusFileExists ? 'success' : 'warning'}>
               {status?.version ? String(status.version) : 'status source'}
             </Badge>
@@ -98,8 +125,13 @@ export function NagiosPage() {
                 <div key={i} className="flex justify-between text-sm">
                   <span className="font-mono text-cf-text">
                     {String(h.host_name ?? h.alias ?? 'host')}
+                    {!status?.isSampleData && (
+                      <span className="ml-2 text-xs text-cf-faint">checked {ago(h.checkAgeSec)}</span>
+                    )}
                   </span>
-                  <Badge variant={stateVariant(String(h.stateLabel))}>{String(h.stateLabel)}</Badge>
+                  <Badge variant={stateVariant(String(h.stateLabel), h.stale)}>
+                    {h.stale ? `STALE (${String(h.stateLabel)})` : String(h.stateLabel)}
+                  </Badge>
                 </div>
               ))}
               {hosts.length === 0 && <p className="text-sm text-cf-faint">No hosts parsed.</p>}
@@ -115,9 +147,14 @@ export function NagiosPage() {
                     <div className="font-mono text-cf-text">
                       {String(s.host_name)} / {String(s.service_description)}
                     </div>
-                    <div className="text-xs text-cf-faint">{String(s.plugin_output ?? '')}</div>
+                    <div className="text-xs text-cf-faint">
+                      {String(s.plugin_output ?? '')}
+                      {!status?.isSampleData && <span className="ml-2">· checked {ago(s.checkAgeSec)}</span>}
+                    </div>
                   </div>
-                  <Badge variant={stateVariant(String(s.stateLabel))}>{String(s.stateLabel)}</Badge>
+                  <Badge variant={stateVariant(String(s.stateLabel), s.stale)}>
+                    {s.stale ? `STALE (${String(s.stateLabel)})` : String(s.stateLabel)}
+                  </Badge>
                 </div>
               ))}
             </div>

@@ -18,6 +18,50 @@ export const healthApi = {
   get: () => apiRequest<HealthStatus>('/health'),
 };
 
+export type InfraToolState =
+  | 'connected'
+  | 'disconnected'
+  | 'not_configured'
+  | 'service_down'
+  | 'unavailable'
+  | 'planned'
+  | 'error';
+
+export interface InfraToolStatus {
+  available: boolean;
+  state: InfraToolState;
+  version?: string;
+  error?: string;
+  installHint?: string;
+  mode?: 'native' | 'wsl' | 'ssh';
+  host?: string;
+  /** systemd unit the tool needs (puppetserver, nagios4) and whether it is running */
+  service?: { name: string; active: boolean; state: string };
+}
+
+export interface InfraIntegrationsStatus {
+  terraform: InfraToolStatus;
+  ansible: InfraToolStatus;
+  puppet: InfraToolStatus;
+  nagios: InfraToolStatus;
+  controlNode: {
+    mode: 'native' | 'wsl' | 'ssh';
+    available: boolean;
+    detail: string;
+    host?: string;
+  };
+  meta: { checkedAt?: string; cached?: boolean };
+}
+
+export const integrationsApi = {
+  /** Live tool status from the DevOps control node. `refresh` bypasses the 15s server cache. */
+  status: (refresh = false) =>
+    apiRequest<InfraIntegrationsStatus>('/integrations/status', {
+      params: refresh ? { refresh: '1' } : undefined,
+      timeout: 60_000,
+    }),
+};
+
 export type LocalRepoInspect = {
   path: string;
   exists: boolean;
@@ -129,7 +173,13 @@ export const aiApi = {
       { method: 'POST', data: { logs } },
     ),
   ask: (question: string, codeContext?: string) =>
-    apiRequest<{ answer: string }>('/ai/ask', {
+    apiRequest<{
+      answer: string;
+      provider?: string;
+      providerLabel?: string;
+      model?: string;
+      fallbackFrom?: { provider: string; providerLabel: string; code: string };
+    }>('/ai/ask', {
       method: 'POST',
       data: { question, codeContext },
     }),

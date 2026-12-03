@@ -159,7 +159,18 @@ export function AICopilotPage() {
           const answer =
             (res.data as { answer?: string }).answer ??
             (typeof res.data === 'string' ? res.data : JSON.stringify(res.data, null, 2));
-          addMessage({ role: 'assistant', content: answer, mode });
+          // Say which provider produced the answer (and when it stood in for an unavailable one).
+          const d = res.data;
+          const by = d.providerLabel ? `${d.providerLabel}${d.model ? ` (${d.model})` : ''}` : '';
+          const note = by
+            ? `
+
+---
+_Answered by ${by}${
+                d.fallbackFrom ? ` because ${d.fallbackFrom.providerLabel} was unavailable (${d.fallbackFrom.code})` : ''
+              }._`
+            : '';
+          addMessage({ role: 'assistant', content: answer + note, mode });
         }
       }
     } catch (e) {
