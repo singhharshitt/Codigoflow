@@ -9,7 +9,7 @@ describe('AI key priority resolution', () => {
   function loadConfig() {
     // Force re-import after env mutation
     jest.resetModules();
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
     return require('./env') as typeof import('./env');
   }
 

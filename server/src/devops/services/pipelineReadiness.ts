@@ -31,7 +31,8 @@ export async function assessPipelineReadiness() {
 
   const sampleStatus = path.join(root, 'nagios', 'config', 'status.dat.sample');
   const hasNagiosStatus =
-    Boolean(process.env.NAGIOS_STATUS_FILE && fs.existsSync(process.env.NAGIOS_STATUS_FILE)) ||
+    // The configured file lives on the control node (read over SSH), not on this host.
+    Boolean(process.env.NAGIOS_STATUS_FILE?.trim()) ||
     fs.existsSync(sampleStatus);
 
   const stages: PipelineStageReport[] = [

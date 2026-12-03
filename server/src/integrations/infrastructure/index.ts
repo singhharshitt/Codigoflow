@@ -1,28 +1,41 @@
 /**
- * Future infrastructure adapters for Advanced Configuration Management.
- * Operational execution is intentionally not simulated.
+ * Infrastructure tool status for the Settings → Integrations view.
+ *
+ * Terraform, Ansible, Puppet and Nagios run on the Linux control node (native,
+ * WSL or SSH — see devops/adapters), not on the Windows host. Status therefore
+ * comes from the same executor the DevOps pages use, so Settings never claims
+ * a tool works when the DevOps pages cannot reach it (or vice versa).
+ * This module only reads versions and service state; it never executes operations.
  */
+import { detectDevOpsTools } from '../../devops/services/toolDetection';
+import { getControlNodeStatus, runDevOps } from '../../devops/adapters';
+import type { ExecutionMode, ToolDetection } from '../../devops/adapters';
 
 export type IntegrationState =
   | 'connected'
   | 'disconnected'
   | 'not_configured'
+  /** CLI installed, but the daemon it depends on (puppetserver, nagios4) is not running */
+  | 'service_down'
   | 'unavailable'
   | 'planned'
   | 'error';
 
+export interface InfrastructureToolStatus {
+  available: boolean;
+  state: IntegrationState;
+  version?: string;
+  error?: string;
+  installHint?: string;
+  mode?: ExecutionMode;
+  host?: string;
+  /** systemd unit backing the tool, when it needs a running daemon */
+  service?: { name: string; active: boolean; state: string };
+}
+
 export interface IntegrationAdapter {
   readonly name: string;
-  checkAvailability(): Promise<{
-    available: boolean;
-    version?: string;
-    error?: string;
-    state: IntegrationState;
-  }>;
-  execute?(
-    operation: string,
-    params: Record<string, unknown>,
-  ): Promise<{ success: boolean; output: string; exitCode: number }>;
+  checkAvailability(): Promise<InfrastructureToolStatus>;
 }
 
 export class PlannedAdapter implements IntegrationAdapter {
@@ -32,83 +45,148 @@ export class PlannedAdapter implements IntegrationAdapter {
     this.name = name;
   }
 
-  async checkAvailability() {
+  async checkAvailability(): Promise<InfrastructureToolStatus> {
     return {
       available: false,
-      state: 'planned' as const,
+      state: 'planned',
       error: `${this.name} adapter is planned for a later phase`,
     };
   }
 }
 
-async function detectCli(
-  bin: string,
-  versionArgs: string[],
-): Promise<{ available: boolean; version?: string; state: IntegrationState; error?: string }> {
-  const { spawn } = await import('child_process');
-  return new Promise((resolve) => {
-    const proc = spawn(bin, versionArgs, { shell: false, windowsHide: true });
-    let stdout = '';
-    let stderr = '';
-    proc.stdout.on('data', (d) => (stdout += d));
-    proc.stderr.on('data', (d) => (stderr += d));
-    proc.on('error', () =>
-      resolve({ available: false, state: 'unavailable', error: `${bin} not found in PATH` }),
-    );
-    proc.on('close', (code) => {
-      if (code === 0) {
-        resolve({
-          available: true,
-          version: (stdout || stderr).trim().split('\n')[0],
-          state: 'not_configured',
-        });
-      } else {
-        resolve({
-          available: false,
-          state: 'unavailable',
-          error: stderr.trim() || `${bin} exited with ${code}`,
-        });
-      }
+export interface InfrastructureSnapshot {
+  controlNode: {
+    mode: ExecutionMode;
+    available: boolean;
+    detail: string;
+    host?: string;
+  };
+  terraform: InfrastructureToolStatus;
+  ansible: InfrastructureToolStatus;
+  puppet: InfrastructureToolStatus;
+  nagios: InfrastructureToolStatus;
+}
+
+function toStatus(
+  tool: ToolDetection | undefined,
+  name: string,
+  controlAvailable: boolean,
+  host: string | undefined,
+): InfrastructureToolStatus {
+  if (!tool) {
+    return { available: false, state: 'error', error: `${name} detection returned no result` };
+  }
+  const state: IntegrationState = tool.available
+    ? 'connected'
+    : !controlAvailable
+      ? 'disconnected'
+      : /not found/i.test(tool.error ?? '')
+        ? 'not_configured'
+        : 'error';
+  return {
+    available: tool.available,
+    state,
+    version: tool.version,
+    error: tool.available ? undefined : tool.error,
+    installHint: tool.available ? undefined : tool.installHint,
+    mode: tool.mode,
+    host,
+  };
+}
+
+type ServiceState = { name: string; active: boolean; state: string };
+
+/**
+ * `systemctl is-active` for several units in ONE call (one SSH round trip); read-only.
+ * Prints one state per unit, in order; a failed call is retried once.
+ */
+async function serviceStates(units: string[]): Promise<Map<string, ServiceState>> {
+  const out = new Map<string, ServiceState>();
+  if (units.length === 0) return out;
+  const once = () =>
+    runDevOps({
+      executable: 'bash',
+      args: ['-c', 'for u in "$@"; do printf "%s=%s\\n" "$u" "$(systemctl is-active "$u" 2>&1)"; done', '_', ...units],
+      timeoutMs: 20_000,
     });
-  });
-}
-
-export class TerraformAdapter implements IntegrationAdapter {
-  readonly name = 'Terraform';
-  async checkAvailability() {
-    const detected = await detectCli('terraform', ['version']);
-    return detected;
+  try {
+    let r = await once();
+    if (!r.stdout.includes('=')) r = await once();
+    for (const line of r.stdout.split(/\r?\n/)) {
+      const i = line.indexOf('=');
+      if (i > 0) {
+        const name = line.slice(0, i);
+        const state = line.slice(i + 1).trim();
+        out.set(name, { name, active: state === 'active', state });
+      }
+    }
+    for (const u of units) {
+      if (!out.has(u)) {
+        const reason = r.stderr.trim().split(/\r?\n/)[0] || (r.timedOut ? 'check timed out' : `exit ${r.exitCode}`);
+        out.set(u, { name: u, active: false, state: `unknown (${reason})` });
+      }
+    }
+  } catch (err) {
+    for (const u of units) out.set(u, { name: u, active: false, state: err instanceof Error ? err.message : String(err) });
   }
+  return out;
 }
 
-export class AnsibleAdapter implements IntegrationAdapter {
-  readonly name = 'Ansible';
-  async checkAvailability() {
-    const detected = await detectCli('ansible', ['--version']);
-    return detected;
-  }
+/** A tool that needs a daemon is only connected when the daemon is running. */
+function withService(
+  status: InfrastructureToolStatus,
+  service: ServiceState | null,
+): InfrastructureToolStatus {
+  if (!service) return status;
+  if (status.state !== 'connected') return { ...status, service };
+  if (service.active) return { ...status, service };
+  return {
+    ...status,
+    available: false,
+    state: 'service_down',
+    service,
+    error: `${service.name} service is not running on the control node (${service.state})`,
+  };
 }
 
-export class PuppetAdapter implements IntegrationAdapter {
-  readonly name = 'Puppet';
-  async checkAvailability() {
-    const detected = await detectCli('puppet', ['--version']);
-    return detected;
-  }
+/** Daemons only exist on Linux control nodes (not a Windows native fallback). */
+function canCheckServices(mode: ExecutionMode): boolean {
+  return mode !== 'native' || process.platform !== 'win32';
 }
 
-export class NagiosAdapter implements IntegrationAdapter {
-  readonly name = 'Nagios';
-  async checkAvailability() {
-    return {
-      available: false,
-      state: 'planned' as const,
-      error: 'Nagios monitoring adapter is planned',
-    };
-  }
-}
+/**
+ * One control-node probe and one parallel tool sweep for all four tools.
+ * `force` re-probes the control node so a node that went down (or came back)
+ * is reflected instead of the executor chosen at startup.
+ */
+export async function getInfrastructureStatus(force = true): Promise<InfrastructureSnapshot> {
+  const control = await getControlNodeStatus(force);
+  const tools = await detectDevOpsTools(false);
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  const host = control.host ?? control.distro;
 
-export const terraformAdapter = new TerraformAdapter();
-export const ansibleAdapter = new AnsibleAdapter();
-export const puppetAdapter = new PuppetAdapter();
-export const nagiosAdapter = new NagiosAdapter();
+  const puppetTool = byName.get('puppet');
+  const nagiosTool = byName.get('nagios');
+  const checkServices = control.available && canCheckServices(control.activeMode);
+  // Puppet agent runs and certificates need puppetserver once a server is configured;
+  // Nagios monitoring needs its daemon (Ubuntu names the unit after the binary, e.g. nagios4).
+  const puppetUnit =
+    checkServices && puppetTool?.available && process.env.PUPPET_SERVER_HOST?.trim() ? 'puppetserver' : null;
+  const nagiosUnit = checkServices && nagiosTool?.available ? (nagiosTool.executable ?? 'nagios') : null;
+  const states = await serviceStates([puppetUnit, nagiosUnit].filter((u): u is string => Boolean(u)));
+  const puppetService = puppetUnit ? (states.get(puppetUnit) ?? null) : null;
+  const nagiosService = nagiosUnit ? (states.get(nagiosUnit) ?? null) : null;
+
+  return {
+    controlNode: {
+      mode: control.activeMode,
+      available: control.available,
+      detail: control.detail.trim().split(/\r?\n/)[0],
+      host,
+    },
+    terraform: toStatus(byName.get('terraform'), 'Terraform', control.available, host),
+    ansible: toStatus(byName.get('ansible'), 'Ansible', control.available, host),
+    puppet: withService(toStatus(puppetTool, 'Puppet', control.available, host), puppetService),
+    nagios: withService(toStatus(nagiosTool, 'Nagios', control.available, host), nagiosService),
+  };
+}

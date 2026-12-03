@@ -22,10 +22,12 @@ function protectMutations(req: Request, res: Response, next: NextFunction) {
   requireDevOpsMutationAuth(req, res, next);
 }
 
-router.get('/status', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/status', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const control = await getControlNodeStatus(true);
-    const tools = await detectDevOpsTools(true);
+    // ?refresh=1 waits for a fresh probe; otherwise answer from the executor cache.
+    const control = await getControlNodeStatus(req.query.refresh === '1');
+    // Reuse the probe just made instead of re-probing the control node.
+    const tools = await detectDevOpsTools(false);
     res.json({
       success: true,
       data: {

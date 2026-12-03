@@ -18,9 +18,11 @@ router.get('/status', (_req: Request, res: Response) => {
   res.json({ success: true, data: getAIStatus() });
 });
 
-router.get('/connection', async (_req: Request, res: Response, next: NextFunction) => {
+router.get('/connection', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const result = await checkConnection();
+    // ?provider=gemini|nvidia tests that provider; omitted tests the default one.
+    const provider = z.string().regex(/^[a-z0-9_-]{1,32}$/).optional().parse(req.query.provider || undefined);
+    const result = await checkConnection(provider);
     res.json({ success: true, data: result });
   } catch (err) {
     next(err);
@@ -109,8 +111,18 @@ async function handleChat(req: Request, res: Response, next: NextFunction) {
   try {
     const body = AskSchema.parse(req.body);
     const question = (body.question || body.message)!;
-    const answer = await askAssistant(question, body.codeContext, body.history);
-    res.json({ success: true, data: { answer } });
+    const r = await askAssistant(question, body.codeContext, body.history);
+    res.json({
+      success: true,
+      data: {
+        answer: r.text,
+        provider: r.provider,
+        providerLabel: r.providerLabel,
+        model: r.model,
+        latencyMs: r.latencyMs,
+        fallbackFrom: r.fallbackFrom,
+      },
+    });
   } catch (err) {
     next(err);
   }

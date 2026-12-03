@@ -11,6 +11,8 @@ export interface ExecRequest {
   env?: Record<string, string>;
   /** Max captured output characters (stdout+stderr). */
   maxOutputChars?: number;
+  /** Run as root via `sudo -n` (only PRIVILEGED_EXECUTABLES, Linux control nodes only). */
+  elevate?: boolean;
 }
 
 export interface ExecResult {
@@ -36,6 +38,8 @@ export interface ToolDetection {
   available: boolean;
   version?: string;
   path?: string;
+  /** Binary name that was found (may be a distro alternative, e.g. nagios4). */
+  executable?: string;
   mode?: ExecutionMode;
   error?: string;
   installHint?: string;

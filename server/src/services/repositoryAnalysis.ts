@@ -372,7 +372,7 @@ export function proposeDeploymentWorkflow(analysis: Awaited<ReturnType<typeof an
         label: 'Ansible Inventory Validate',
         kind: 'ansible.inventory.validate',
         status: 'idle',
-        config: { inventory: 'inventories/lab.ini' },
+        config: { inventory: 'inventory/lab.ini' },
       },
     },
     {
@@ -385,7 +385,7 @@ export function proposeDeploymentWorkflow(analysis: Awaited<ReturnType<typeof an
         status: 'idle',
         config: {
           playbook: 'playbooks/health-check.yml',
-          inventory: 'inventories/lab.ini',
+          inventory: 'inventory/lab.ini',
           approveCheck: true,
         },
       },

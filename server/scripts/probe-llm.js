@@ -35,7 +35,7 @@ const model =
   process.env.NVIDIA_MODEL ||
   process.env.LLM_MODEL ||
   process.env.AI_MODEL ||
-  'qwen/qwen2.5-coder-32b-instruct';
+  'nvidia/nemotron-3.5-super-vl-120b-a12b';
 
 const slots = [
   { name: 'NVIDIA_API_KEY', value: process.env.NVIDIA_API_KEY },

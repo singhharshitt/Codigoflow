@@ -3,9 +3,11 @@ import type { ControlNodeInfo, DevOpsExecutor, ExecRequest, ExecResult } from '.
 import {
   assertSafeArgs,
   assertSafeExecutable,
+  withElevation,
   redactSecrets,
   summarizeCommand,
 } from './sanitize';
+import { createError } from '../../middleware/errorHandler';
 
 export class NativeExecutor implements DevOpsExecutor {
   readonly mode = 'native' as const;
@@ -39,12 +41,16 @@ export class NativeExecutor implements DevOpsExecutor {
       assertSafeExecutable(req.executable);
     }
     assertSafeArgs(req.args);
+    if (req.elevate && process.platform === 'win32') {
+      throw createError('Elevated execution requires a Linux control node', 400, 'EXEC_ELEVATION_UNSUPPORTED');
+    }
+    const command = withElevation(req.executable, req.args, req.elevate);
 
     const started = Date.now();
     const maxChars = req.maxOutputChars ?? 200_000;
 
     return new Promise((resolve) => {
-      const proc = spawn(req.executable, req.args, {
+      const proc = spawn(command.executable, command.args, {
         cwd: req.cwd,
         env: { ...process.env, ...req.env },
         shell: false,

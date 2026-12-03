@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   getNagiosStatus,
   readNagiosStatus,
+  readNagiosAnnotations,
   listPlugins,
   runPlugin,
   writeExternalCommand,
@@ -19,9 +20,9 @@ router.get('/status', async (_req, res, next) => {
   }
 });
 
-router.get('/hosts', (_req, res, next) => {
+router.get('/hosts', async (_req, res, next) => {
   try {
-    const data = readNagiosStatus();
+    const data = await readNagiosStatus();
     res.json({
       success: true,
       data: data.hosts,
@@ -29,6 +30,9 @@ router.get('/hosts', (_req, res, next) => {
         dataSource: data.dataSource,
         isSampleData: data.isSampleData,
         note: data.note,
+        statusAgeSec: data.statusAgeSec,
+        stale: data.stale,
+        readAt: data.readAt,
         statusFile: data.statusFile,
       },
     });
@@ -37,9 +41,9 @@ router.get('/hosts', (_req, res, next) => {
   }
 });
 
-router.get('/services', (_req, res, next) => {
+router.get('/services', async (_req, res, next) => {
   try {
-    const data = readNagiosStatus();
+    const data = await readNagiosStatus();
     res.json({
       success: true,
       data: data.services,
@@ -47,6 +51,9 @@ router.get('/services', (_req, res, next) => {
         dataSource: data.dataSource,
         isSampleData: data.isSampleData,
         note: data.note,
+        statusAgeSec: data.statusAgeSec,
+        stale: data.stale,
+        readAt: data.readAt,
         statusFile: data.statusFile,
       },
     });
@@ -83,27 +90,33 @@ router.get('/service-groups', (_req, res, next) => {
   }
 });
 
-router.get('/downtimes', (_req, res, next) => {
+router.get('/downtimes', async (_req, res, next) => {
   try {
+    const data = await readNagiosAnnotations();
     res.json({
       success: true,
-      data: [],
-      message: 'Downtime entries appear once Nagios status.dat includes downtime objects.',
+      data: data.downtimes,
+      meta: { dataSource: data.dataSource, isSampleData: data.isSampleData },
     });
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/comments', (_req, res, next) => {
+router.get('/comments', async (_req, res, next) => {
   try {
-    res.json({ success: true, data: [] });
+    const data = await readNagiosAnnotations();
+    res.json({
+      success: true,
+      data: data.comments,
+      meta: { dataSource: data.dataSource, isSampleData: data.isSampleData },
+    });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/acknowledge', (req, res, next) => {
+router.post('/acknowledge', async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -117,13 +130,13 @@ router.post('/acknowledge', (req, res, next) => {
     const cmd = body.service
       ? `ACKNOWLEDGE_SVC_PROBLEM;${body.host};${body.service};1;1;1;${body.author};${body.comment}`
       : `ACKNOWLEDGE_HOST_PROBLEM;${body.host};1;1;1;${body.author};${body.comment}`;
-    res.json({ success: true, data: writeExternalCommand(cmd, body.approve) });
+    res.json({ success: true, data: await writeExternalCommand(cmd, body.approve) });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/comments', (req, res, next) => {
+router.post('/comments', async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -137,13 +150,13 @@ router.post('/comments', (req, res, next) => {
     const cmd = body.service
       ? `ADD_SVC_COMMENT;${body.host};${body.service};1;${body.author};${body.comment}`
       : `ADD_HOST_COMMENT;${body.host};1;${body.author};${body.comment}`;
-    res.json({ success: true, data: writeExternalCommand(cmd, body.approve) });
+    res.json({ success: true, data: await writeExternalCommand(cmd, body.approve) });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/downtime', (req, res, next) => {
+router.post('/downtime', async (req, res, next) => {
   try {
     const body = z
       .object({
@@ -160,7 +173,7 @@ router.post('/downtime', (req, res, next) => {
     const cmd = body.service
       ? `SCHEDULE_SVC_DOWNTIME;${body.host};${body.service};${body.start};${body.end};1;0;${duration};${body.author};${body.comment}`
       : `SCHEDULE_HOST_DOWNTIME;${body.host};${body.start};${body.end};1;0;${duration};${body.author};${body.comment}`;
-    res.json({ success: true, data: writeExternalCommand(cmd, body.approve) });
+    res.json({ success: true, data: await writeExternalCommand(cmd, body.approve) });
   } catch (err) {
     next(err);
   }

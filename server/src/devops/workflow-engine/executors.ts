@@ -32,6 +32,50 @@ function ok(result?: unknown, message?: string): NodeExecutorResult {
   return { status: 'succeeded', result, message };
 }
 
+/** Success with a one-line, human-readable message for Execution History. */
+function withMsg<T>(result: T, msg: (r: T) => string | undefined): NodeExecutorResult {
+  return ok(result, msg(result));
+}
+
+const shortPath = (p: string) => p.split(/[\\/]/).slice(-2).join('/');
+
+/**
+ * Ansible calls return a result instead of throwing. The node succeeds only when the parsed
+ * summary says so: exit 0 with no hosts targeted (empty inventory, unmatched pattern, skipped
+ * play) is a failed node, not a success.
+ */
+function fromExitCode(
+  result: { exitCode: number; output: string; ok?: boolean; summary?: { message: string }; log?: string },
+  what: string,
+): NodeExecutorResult {
+  const passed = result.ok ?? result.exitCode === 0;
+  if (passed) return ok(result, result.summary?.message);
+  const detail = result.log ?? result.output.trim().split(/\r?\n/).slice(-6).join('\n');
+  return { status: 'failed', result, message: `${result.summary?.message ?? `${what} failed (exit ${result.exitCode})`}\n${detail}` };
+}
+
+/**
+ * Nagios read nodes: zero entries or a status file Nagios stopped updating is a failed node
+ * (nothing current was observed). Problem states are reported in the message, not hidden.
+ */
+function nagiosResult(
+  what: 'host' | 'service',
+  items: Array<{ stateLabel: string; stale?: boolean }>,
+  meta: { isSampleData: boolean; stale: boolean; statusAgeSec: number | null },
+): NodeExecutorResult {
+  const key = what === 'host' ? 'hosts' : 'services';
+  const result = { [key]: items, isSampleData: meta.isSampleData, statusAgeSec: meta.statusAgeSec };
+  if (items.length === 0) return { status: 'failed', result, message: `Nagios reported no ${key}` };
+  if (meta.stale) {
+    return { status: 'failed', result, message: `Nagios status is stale (written ${Math.round((meta.statusAgeSec ?? 0) / 60)} min ago); results are not current` };
+  }
+  const counts: Record<string, number> = {};
+  for (const i of items) counts[i.stateLabel] = (counts[i.stateLabel] ?? 0) + 1;
+  const staleN = items.filter((i) => i.stale).length;
+  const label = Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ');
+  return ok(result, `${items.length} ${key}: ${label}${staleN ? `, ${staleN} stale` : ''}${meta.isSampleData ? ' (SAMPLE data)' : ''}`);
+}
+
 function requireApprovalGate(config: Record<string, unknown>, key = 'approve'): void {
   if (config[key] !== true) {
     const err = new Error(`Node requires ${key}: true before execution`);
@@ -81,13 +125,16 @@ export const nodeExecutors: NodeExecutor[] = [
     ok(await terraformFmt(String(cfg.projectPath))),
   ),
   simple('terraform.init', ProjectPath, async (cfg) =>
-    ok(await terraformInit(String(cfg.projectPath))),
+    withMsg(await terraformInit(String(cfg.projectPath)), (r) => `Initialized ${shortPath(r.projectPath)}`),
   ),
   simple('terraform.validate', ProjectPath, async (cfg) =>
-    ok(await terraformValidate(String(cfg.projectPath))),
+    withMsg(await terraformValidate(String(cfg.projectPath)), (r) => `Configuration valid: ${shortPath(r.projectPath)}`),
   ),
   simple('terraform.plan', ProjectPath, async (cfg) =>
-    ok(await terraformPlan(String(cfg.projectPath), String(cfg.workspace ?? 'default'))),
+    withMsg(await terraformPlan(String(cfg.projectPath), String(cfg.workspace ?? 'default')), (r) =>
+      r.summary.noChanges
+        ? `No changes (workspace ${r.workspace})`
+        : `Plan: ${r.summary.add} to add, ${r.summary.change} to change, ${r.summary.destroy} to destroy (workspace ${r.workspace})`),
   ),
   simple(
     'terraform.apply',
@@ -99,26 +146,26 @@ export const nodeExecutors: NodeExecutor[] = [
   ),
 
   simple('ansible.inventory.validate', Inventory, async (cfg) =>
-    ok(await validateInventory(String(cfg.inventory))),
+    withMsg(await validateInventory(String(cfg.inventory)), (r) => r.log),
   ),
   simple('ansible.ping', Inventory, async (cfg) =>
-    ok(await ansiblePing(String(cfg.inventory), cfg.limit ? String(cfg.limit) : undefined)),
+    fromExitCode(await ansiblePing(String(cfg.inventory), cfg.limit ? String(cfg.limit) : undefined), 'Ansible ping'),
   ),
   simple('ansible.facts', Inventory, async (cfg) =>
-    ok(await ansibleFacts(String(cfg.inventory), cfg.limit ? String(cfg.limit) : undefined)),
+    fromExitCode(await ansibleFacts(String(cfg.inventory), cfg.limit ? String(cfg.limit) : undefined), 'Ansible facts'),
   ),
   simple('ansible.playbook.validate', z.object({ playbook: z.string().min(1) }), async (cfg) =>
-    ok(await validatePlaybook(String(cfg.playbook))),
+    withMsg(await validatePlaybook(String(cfg.playbook)), (r) => r.log),
   ),
   simple('ansible.playbook.check', Playbook, async (cfg) =>
-    ok(await checkPlaybook(String(cfg.playbook), String(cfg.inventory), true)),
+    fromExitCode(await checkPlaybook(String(cfg.playbook), String(cfg.inventory), true), 'Ansible check mode'),
   ),
   simple(
     'ansible.playbook.run',
     Playbook.extend({ approve: z.boolean() }),
     async (cfg) => {
       requireApprovalGate(cfg);
-      return ok(await runPlaybook(String(cfg.playbook), String(cfg.inventory), true));
+      return fromExitCode(await runPlaybook(String(cfg.playbook), String(cfg.inventory), true), 'Ansible playbook run');
     },
   ),
 
@@ -126,10 +173,13 @@ export const nodeExecutors: NodeExecutor[] = [
   simple('puppet.manifest.validate', z.object({ manifest: z.string().min(1) }), async (cfg) =>
     ok(await validateManifest(String(cfg.manifest))),
   ),
-  simple('puppet.agent.noop', null, async () => ok(await puppetAgentRun(true, true))),
-  simple('puppet.agent.run', z.object({ approve: z.boolean() }), async (cfg) => {
+  // `node`: 'control' (default) or a name from PUPPET_AGENT_NODES.
+  simple('puppet.agent.noop', z.object({ node: z.string().optional() }), async (cfg) =>
+    withMsg(await puppetAgentRun(true, true, cfg.node ? String(cfg.node) : undefined), (r) => `${r.node}: ${r.summary}`),
+  ),
+  simple('puppet.agent.run', z.object({ approve: z.boolean(), node: z.string().optional() }), async (cfg) => {
     requireApprovalGate(cfg);
-    return ok(await puppetAgentRun(false, true));
+    return withMsg(await puppetAgentRun(false, true, cfg.node ? String(cfg.node) : undefined), (r) => `${r.node}: ${r.summary}`);
   }),
   simple(
     'puppet.apply',
@@ -142,12 +192,12 @@ export const nodeExecutors: NodeExecutor[] = [
 
   simple('nagios.status', null, async () => ok(await getNagiosStatus())),
   simple('nagios.check.host', null, async () => {
-    const data = readNagiosStatus();
-    return ok({ hosts: data.hosts });
+    const data = await readNagiosStatus();
+    return nagiosResult('host', data.hosts, data);
   }),
   simple('nagios.check.service', null, async () => {
-    const data = readNagiosStatus();
-    return ok({ services: data.services });
+    const data = await readNagiosStatus();
+    return nagiosResult('service', data.services, data);
   }),
   simple('nagios.verify.application', null, async () =>
     ok(await runPlugin('check_codigoflow_http.py', ['-H', '127.0.0.1', '-p', '8080'])),
@@ -168,7 +218,7 @@ export const nodeExecutors: NodeExecutor[] = [
       const cmd = cfg.service
         ? `SCHEDULE_SVC_DOWNTIME;${cfg.host};${cfg.service};${cfg.start};${cfg.end};1;0;${duration};workflow;${cfg.comment}`
         : `SCHEDULE_HOST_DOWNTIME;${cfg.host};${cfg.start};${cfg.end};1;0;${duration};workflow;${cfg.comment}`;
-      return ok(writeExternalCommand(cmd, true));
+      return ok(await writeExternalCommand(cmd, true));
     },
   ),
 ];

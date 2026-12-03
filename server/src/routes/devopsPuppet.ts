@@ -6,6 +6,7 @@ import {
   validateManifest,
   puppetApply,
   puppetAgentRun,
+  listAgentNodes,
   listCertificates,
   signCertificate,
   puppetFacts,
@@ -13,6 +14,7 @@ import {
 } from '../integrations/puppet';
 
 const router = Router();
+const NodeId = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 
 router.get('/status', async (_req, res, next) => {
   try {
@@ -24,12 +26,12 @@ router.get('/status', async (_req, res, next) => {
 
 router.get('/agents', async (_req, res, next) => {
   try {
-    // Agent inventory is environment-specific; surface certificates + status honestly.
+    // Nodes CódigoFlow can trigger, plus the CA's view of every agent certificate.
     const certs = await listCertificates();
     res.json({
       success: true,
       data: {
-        note: 'Agent list is derived from Puppet CA when puppetserver is available.',
+        nodes: listAgentNodes(),
         certificates: certs,
       },
     });
@@ -88,8 +90,8 @@ router.post('/apply', async (req, res, next) => {
 
 router.post('/agent/run', async (req, res, next) => {
   try {
-    const body = z.object({ approve: z.boolean() }).parse(req.body);
-    res.json({ success: true, data: await puppetAgentRun(false, body.approve) });
+    const body = z.object({ approve: z.boolean(), node: NodeId.optional() }).parse(req.body);
+    res.json({ success: true, data: await puppetAgentRun(false, body.approve, body.node) });
   } catch (err) {
     next(err);
   }
@@ -97,7 +99,8 @@ router.post('/agent/run', async (req, res, next) => {
 
 router.post('/agent/noop', async (req, res, next) => {
   try {
-    res.json({ success: true, data: await puppetAgentRun(true, true) });
+    const body = z.object({ node: NodeId.optional() }).parse(req.body ?? {});
+    res.json({ success: true, data: await puppetAgentRun(true, true, body.node) });
   } catch (err) {
     next(err);
   }

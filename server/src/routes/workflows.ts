@@ -27,6 +27,56 @@ const WorkflowBodySchema = z.object({
   workflow_json: z.string().optional(),
 });
 
+/**
+ * Reject graphs the editor cannot render. Positions are optional (the editor lays out nodes
+ * that lack one) but, when present, must be finite numbers; ids must be unique strings and
+ * edges must reference existing nodes.
+ */
+export function graphShapeErrors(nodes: unknown[] | undefined, edges: unknown[] | undefined): string[] {
+  const errors: string[] = [];
+  const ids = new Set<string>();
+  (nodes ?? []).forEach((n, i) => {
+    const node = n as { id?: unknown; position?: { x?: unknown; y?: unknown } } | null;
+    if (!node || typeof node !== 'object') return void errors.push(`node #${i + 1} is not an object`);
+    if (typeof node.id !== 'string' || !node.id) return void errors.push(`node #${i + 1} has no id`);
+    if (ids.has(node.id)) errors.push(`duplicate node id "${node.id}"`);
+    ids.add(node.id);
+    if (node.position !== undefined) {
+      const p = node.position;
+      if (!p || typeof p !== 'object' || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+        errors.push(`node "${node.id}" has an invalid position (x and y must be numbers)`);
+      }
+    }
+  });
+  (edges ?? []).forEach((e, i) => {
+    const edge = e as { source?: unknown; target?: unknown } | null;
+    if (!edge || typeof edge.source !== 'string' || typeof edge.target !== 'string') {
+      errors.push(`edge #${i + 1} needs string source and target`);
+    } else if (nodes !== undefined && (!ids.has(edge.source) || !ids.has(edge.target))) {
+      errors.push(`edge ${edge.source} -> ${edge.target} references a missing node`);
+    }
+  });
+  return errors;
+}
+
+function assertRenderableGraph(body: { nodes?: unknown[]; edges?: unknown[]; workflow_json?: string }) {
+  let nodes = body.nodes;
+  let edges = body.edges;
+  if (body.workflow_json) {
+    try {
+      const parsed = JSON.parse(body.workflow_json) as { nodes?: unknown; edges?: unknown };
+      nodes = Array.isArray(parsed.nodes) ? parsed.nodes : [];
+      edges = Array.isArray(parsed.edges) ? parsed.edges : [];
+    } catch {
+      throw createError('workflow_json is not valid JSON', 400, 'WORKFLOW_INVALID_JSON');
+    }
+  }
+  const errors = graphShapeErrors(nodes, edges);
+  if (errors.length) {
+    throw createError(`Workflow graph is invalid: ${errors.slice(0, 5).join('; ')}`, 400, 'WORKFLOW_INVALID_GRAPH');
+  }
+}
+
 function toJsonPayload(body: z.infer<typeof WorkflowBodySchema>): string {
   if (body.workflow_json) return body.workflow_json;
   return JSON.stringify({
@@ -84,6 +134,7 @@ router.get('/', (_req: Request, res: Response, next: NextFunction) => {
 router.post('/', (req: Request, res: Response, next: NextFunction) => {
   try {
     const body = WorkflowBodySchema.parse(req.body);
+    assertRenderableGraph(body);
     const workflow_json = toJsonPayload(body);
     const row = createWorkflow({
       name: body.name,
@@ -111,6 +162,7 @@ router.put('/:id', (req: Request, res: Response, next: NextFunction) => {
         name: z.string().min(1).max(200).optional(),
       })
       .parse(req.body);
+    if (body.nodes || body.edges || body.workflow_json) assertRenderableGraph(body);
     const existing = getWorkflow(req.params.id);
     const workflow_json = body.workflow_json
       ? body.workflow_json

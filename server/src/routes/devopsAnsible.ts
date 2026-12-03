@@ -107,11 +107,8 @@ router.post('/playbooks/run', async (req, res, next) => {
         approve: z.boolean(),
       })
       .parse(req.body);
-    res.json({
-      success: true,
-      data: await runPlaybook(body.playbook, body.inventory, body.approve),
-      message: 'Playbook completed',
-    });
+    const data = await runPlaybook(body.playbook, body.inventory, body.approve);
+    res.json({ success: true, data, message: data.summary.message });
   } catch (err) {
     next(err);
   }
